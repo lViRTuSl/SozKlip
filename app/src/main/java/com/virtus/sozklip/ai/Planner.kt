@@ -1,0 +1,176 @@
+package com.virtus.sozklip.ai
+
+import com.virtus.sozklip.data.Aspect
+import com.virtus.sozklip.data.LyricLine
+import com.virtus.sozklip.data.Lyrics
+import com.virtus.sozklip.data.Motion
+import com.virtus.sozklip.data.Scene
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.math.abs
+import kotlin.math.ceil
+
+/** Söz zamanlaması, sahne bölme ve sahne promptları. */
+object Planner {
+
+    /** Yapay zekâya giden talimatların merkezi: sözü çizme, anlamını ve duygusunu yorumla. */
+    const val DIRECTOR_RULES = """
+You are an award-winning music video director. Turn lyrics into emotionally powerful cinematic images.
+CORE RULE: never illustrate lyrics literally or with symbols. Interpret what the singer MEANS and FEELS and show it as a human moment.
+Example: "my heart is broken" -> NOT a drawing of a broken heart, BUT a lonely, heartbroken woman standing in a vast silent landscape at dusk, wind in her hair, distant gaze.
+- Amplify the emotion of each line through people, body language, light, weather, place, color and camera angle.
+- Tell one coherent story across the whole song with the SAME main character(s), wardrobe, setting and color palette.
+- Vary shots (wide establishing, medium, close-up on face/hands, detail, silhouette) like a real edited music video.
+- Instrumental parts: atmospheric shots that carry the mood (landscape, city, sky, small symbolic details).
+- Chorus moments: the most striking, emotional, high-energy images.
+- One single frame per prompt. No text, letters, captions, logos, watermarks, borders or split panels.
+"""
+
+    private val shots = listOf("wide establishing shot", "medium shot", "intimate close-up", "detail shot", "silhouette shot", "low-angle shot")
+
+    // ---------- zamanlama ----------
+    suspend fun alignWithCloud(cloud: GeminiCloud, model: String, audio: ByteArray, lines: List<LyricLine>, durationMs: Long): List<LyricLine> {
+        val numbered = lines.mapIndexed { i, l -> "$i: ${l.text}" }.joinToString("\n")
+        val prompt = """
+Listen to this song (length ${durationMs / 1000.0} s) and find when each lyric line below is sung.
+Return ONLY a JSON array: [{"i":0,"s":12.3,"e":15.8}, ...] with start/end in seconds.
+Every line index must appear exactly once, in order, without overlap. Repeated lines (chorus) are separate entries.
+Lines:
+$numbered
+""".trimIndent()
+        val arr = JSONArray(GeminiCloud.cleanJson(cloud.text(model, prompt, json = true, audio = audio)))
+        val map = HashMap<Int, Pair<Long, Long>>()
+        for (k in 0 until arr.length()) {
+            val o = arr.getJSONObject(k)
+            map[o.getInt("i")] = (o.getDouble("s") * 1000).toLong() to (o.getDouble("e") * 1000).toLong()
+        }
+        require(map.size >= lines.size * 0.8) { "eksik zamanlama" }
+        val fallback = Lyrics.distribute(lines, durationMs)
+        var last = 0L
+        return lines.mapIndexed { i, l ->
+            val (s0, e0) = map[i] ?: (fallback[i].startMs to fallback[i].endMs)
+            val s = s0.coerceIn(last, durationMs)
+            val e = e0.coerceIn(s + 300, durationMs)
+            last = s
+            l.copy(startMs = s, endMs = e)
+        }
+    }
+
+    // ---------- sahne bölme (ritme oturtulmuş) ----------
+    fun segment(lines: List<LyricLine>, durationMs: Long, beats: LongArray): List<Scene> {
+        val b = sortedSetOf(0L, durationMs)
+        lines.forEach { if (it.startMs in 1 until durationMs) b += it.startMs }
+        lines.zipWithNext().forEach { (a, n) -> if (n.startMs - a.endMs > 2500) b += a.endMs }
+        lines.lastOrNull()?.let { if (durationMs - it.endMs > 2500) b += it.endMs }
+        // çok kısa sahneleri birleştir
+        val merged = mutableListOf(0L)
+        b.drop(1).forEach { t -> if (t - merged.last() >= 2200 || t == durationMs) merged += t }
+        if (merged.size > 2 && merged.last() - merged[merged.size - 2] < 1500) merged.removeAt(merged.size - 2)
+        // uzun sahneleri böl
+        val split = mutableListOf<Long>()
+        merged.zipWithNext().forEach { (s, e) ->
+            split += s
+            val n = ceil((e - s) / 5000.0).toInt()
+            if (e - s > 6500) for (k in 1 until n) split += s + (e - s) * k / n
+        }
+        split += durationMs
+        // kesmeleri vuruşa oturt
+        val snapped = split.mapIndexed { i, t ->
+            if (i == 0 || i == split.lastIndex || beats.isEmpty()) t
+            else beats.minByOrNull { abs(it - t) }!!.let { if (abs(it - t) <= 260) it else t }
+        }.distinct().sorted()
+        return snapped.zipWithNext().mapIndexed { i, (s, e) ->
+            val inside = lines.filter { it.startMs in s until e }
+            val carry = lines.firstOrNull { it.startMs < s && it.endMs > s + 500 }
+            val text = when {
+                inside.isNotEmpty() -> inside.joinToString(" / ") { it.text }
+                carry != null -> carry.text
+                else -> ""
+            }
+            Scene(id = i, startMs = s, endMs = e, lyrics = text, motion = Motion.entries[i % Motion.entries.size])
+        }
+    }
+
+    // ---------- promptlar ----------
+    data class Plan(val bible: String, val scenes: List<Scene>)
+
+    private fun timedLyrics(lines: List<LyricLine>) =
+        lines.joinToString("\n") { "[${Lyrics.fmt(it.startMs)}] ${it.text}" }
+
+    suspend fun writeWithCloud(cloud: GeminiCloud, model: String, title: String, style: String, extra: String,
+                               aspect: Aspect, lines: List<LyricLine>, scenes: List<Scene>): Plan {
+        val sceneList = scenes.joinToString("\n") {
+            "#${it.id} ${it.startMs / 1000.0}-${it.endMs / 1000.0}s: ${it.lyrics.ifEmpty { "(instrumental)" }}"
+        }
+        val prompt = """
+$DIRECTOR_RULES
+Song title: "$title"
+Visual style: $style
+Frame: ${aspect.composition}
+${if (extra.isNotBlank()) "User's extra request (MUST be respected): $extra" else ""}
+
+Full lyrics with timing (may be Turkish or any language):
+${timedLyrics(lines)}
+
+Scenes to direct:
+$sceneList
+
+Tasks:
+1) "bible": one English paragraph (max 90 words) fixing the main character(s) look and wardrobe, setting, era, color palette and lighting so all images stay consistent. Base it on the song's meaning.
+2) For EVERY scene id above write one English image prompt (45-80 words) following the CORE RULE, plus a camera move from: zoom_in, zoom_out, pan_left, pan_right, pan_up, pan_down (match the energy).
+Return ONLY JSON: {"bible":"...","scenes":[{"i":0,"prompt":"...","motion":"zoom_in"}]}
+""".trimIndent()
+        val o = JSONObject(GeminiCloud.cleanJson(cloud.text(model, prompt, json = true)))
+        val bible = o.optString("bible")
+        val arr = o.optJSONArray("scenes") ?: JSONArray()
+        val byId = HashMap<Int, JSONObject>()
+        for (k in 0 until arr.length()) arr.getJSONObject(k).let { byId[it.optInt("i", k)] = it }
+        return Plan(bible, scenes.map { sc ->
+            val j = byId[sc.id]
+            if (j == null) sc.copy(prompt = fallbackPrompt(sc, style, extra))
+            else sc.copy(prompt = j.optString("prompt").ifBlank { fallbackPrompt(sc, style, extra) }, motion = Motion.parse(j.optString("motion")))
+        })
+    }
+
+    suspend fun writeWithNano(title: String, style: String, extra: String, lines: List<LyricLine>, scenes: List<Scene>,
+                              onProgress: (Int) -> Unit): Plan {
+        val lyr = lines.joinToString(" / ") { it.text }.take(1500)
+        val bible = NanoEngine.ask("""
+You are a music video director. Read these song lyrics, understand their meaning and emotion, and describe in ONE English paragraph (max 60 words) the main character's appearance and clothes, the setting, color palette and lighting for a consistent music video.
+${if (extra.isNotBlank()) "Must include: $extra." else ""} Style: $style. Song: "$title". Lyrics: $lyr
+Output only the paragraph.""".trimIndent()) ?: ""
+        val out = scenes.mapIndexed { i, sc ->
+            onProgress(i)
+            val shot = shots[i % shots.size]
+            val p = NanoEngine.ask("""
+$DIRECTOR_RULES
+Story consistency notes: $bible
+Lyrics for this moment: "${sc.lyrics.ifEmpty { "(instrumental, carry the mood)" }}"
+Write ONE English image prompt (max 55 words), $shot, following the CORE RULE. Output only the prompt.""".trimIndent())
+            sc.copy(prompt = p?.lines()?.firstOrNull { it.isNotBlank() }?.trim('"', ' ') ?: fallbackPrompt(sc, style, extra))
+        }
+        return Plan(bible, out)
+    }
+
+    fun fallbackPrompt(sc: Scene, style: String, extra: String): String =
+        "emotional music video scene, ${shots[sc.id % shots.size]}, mood of the lyrics: \"${sc.lyrics.ifEmpty { "instrumental, atmospheric" }}\"" +
+            (if (extra.isNotBlank()) ", $extra" else "")
+
+    /** Görsel modeline gidecek son prompt. */
+    fun finalPrompt(sc: Scene, bible: String, style: String, aspect: Aspect): String =
+        listOf(bible.take(450), sc.prompt, "Style: $style", aspect.composition,
+            "single frame, no text, no letters, no watermark")
+            .filter { it.isNotBlank() }.joinToString(". ")
+
+    suspend fun socialText(cloud: GeminiCloud?, model: String, title: String, lines: List<LyricLine>): String? {
+        val p = """
+Bir müzik klibi için YouTube, TikTok ve Instagram'da paylaşım metni yaz (Türkçe).
+Şarkı: "$title". Sözler: ${lines.joinToString(" / ") { it.text }.take(1200)}
+Biçim:
+Başlık: (en fazla 70 karakter, merak uyandıran)
+Açıklama: (2-3 cümle, duygusal)
+Etiketler: (12 hashtag, Türkçe ve İngilizce karışık)
+""".trimIndent()
+        return if (cloud != null) runCatching { cloud.text(model, p) }.getOrNull() else NanoEngine.ask(p)
+    }
+}

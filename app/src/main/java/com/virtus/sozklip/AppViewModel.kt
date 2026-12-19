@@ -1,0 +1,234 @@
+package com.virtus.sozklip
+
+import android.app.Application
+import android.content.ContentValues
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.virtus.sozklip.ai.*
+import com.virtus.sozklip.data.*
+import com.virtus.sozklip.render.AudioTools
+import com.virtus.sozklip.render.VideoRenderer
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import okhttp3.OkHttpClient
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+enum class Screen { HOME, SCENES, EXPORT }
+
+class AppViewModel(app: Application) : AndroidViewModel(app) {
+    private val ctx get() = getApplication<Application>()
+    val prefs = Prefs(app)
+    private val http = OkHttpClient.Builder().connectTimeout(30, TimeUnit.SECONDS).readTimeout(180, TimeUnit.SECONDS).build()
+    private val images = ImageGen(http)
+    private val work = File(app.filesDir, "work").apply { mkdirs() }
+
+    var screen by mutableStateOf(Screen.HOME)
+    var songName by mutableStateOf("")
+    var songTitle by mutableStateOf("")
+    var songDurationMs by mutableStateOf(0L)
+    var lyricsText by mutableStateOf("")
+    var extraPrompt by mutableStateOf("")
+    var styleIdx by mutableStateOf(0)
+    var aspect by mutableStateOf(Aspect.PORTRAIT)
+    var karaoke by mutableStateOf(true)
+    var scenes by mutableStateOf(listOf<Scene>())
+    var busy by mutableStateOf(false)
+    var stage by mutableStateOf("")
+    var progress by mutableStateOf(0f)
+    var error by mutableStateOf<String?>(null)
+    var outputUri by mutableStateOf<Uri?>(null)
+    var social by mutableStateOf<String?>(null)
+    var engineInfo by mutableStateOf("")
+    var nanoStatus by mutableStateOf("Kontrol edilmedi")
+
+    private var lines: List<LyricLine> = emptyList()
+    private var analysis: AudioTools.Analysis? = null
+    private var bible = ""
+    private var job: Job? = null
+    private val songFile get() = File(work, "song.mp3")
+    private val style get() = STYLES[styleIdx].desc
+    private fun cloud(): GeminiCloud? = prefs.apiKey.takeIf { it.isNotBlank() }?.let { GeminiCloud(it, http) }
+
+    // ---------- girişler ----------
+    fun pickSong(uri: Uri) = viewModelScope.launch {
+        error = null
+        try {
+            withContext(Dispatchers.IO) {
+                ctx.contentResolver.openInputStream(uri)!!.use { i -> songFile.outputStream().use { i.copyTo(it) } }
+            }
+            songName = queryName(uri) ?: "şarkı.mp3"
+            if (songTitle.isBlank()) songTitle = songName.substringBeforeLast('.').replace('_', ' ')
+            busy = true; stage = "Şarkı analiz ediliyor…"
+            analysis = withContext(Dispatchers.Default) { AudioTools.analyze(songFile.path) }
+            songDurationMs = analysis!!.durationMs
+        } catch (e: Exception) { error = "Ses dosyası okunamadı: ${e.message}" } finally { busy = false; stage = "" }
+    }
+
+    fun loadLyricsFile(uri: Uri) = viewModelScope.launch {
+        lyricsText = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.readText().orEmpty() }
+    }
+
+    private fun queryName(uri: Uri): String? = ctx.contentResolver.query(uri, null, null, null, null)?.use { c ->
+        val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME); if (c.moveToFirst() && i >= 0) c.getString(i) else null
+    }
+
+    fun checkNano() = viewModelScope.launch {
+        nanoStatus = "Kontrol ediliyor…"
+        nanoStatus = if (NanoEngine.prepare { nanoStatus = it }) "Hazır (cihazda, ücretsiz)" else "Bu cihazda kullanılamıyor"
+    }
+
+    // ---------- sahneleri oluştur ----------
+    fun buildScenes() {
+        val an = analysis ?: run { error = "Önce MP3 seç"; return }
+        job?.cancel()
+        job = viewModelScope.launch {
+            busy = true; error = null; progress = 0f; screen = Screen.SCENES; scenes = emptyList()
+            try {
+                val cl = cloud()
+                val parsed = Lyrics.parse(lyricsText)
+                // 1) zamanlama
+                lines = when {
+                    parsed.isEmpty() -> emptyList()
+                    parsed.first().startMs >= 0 -> parsed.also { engineInfo = "Zamanlama: LRC" }
+                    cl != null -> {
+                        stage = "Gemini şarkıyı dinleyip sözleri zamanlıyor…"
+                        try {
+                            val bytes = withContext(Dispatchers.IO) { songFile.readBytes() }
+                            Planner.alignWithCloud(cl, prefs.textModel, bytes, parsed, an.durationMs).also { engineInfo = "Zamanlama: Gemini (ses)" }
+                        } catch (e: Exception) {
+                            engineInfo = "Zamanlama: tahmini (${e.message?.take(60)})"
+                            Lyrics.distribute(parsed, an.durationMs)
+                        }
+                    }
+                    else -> Lyrics.distribute(parsed, an.durationMs).also { engineInfo = "Zamanlama: tahmini (LRC ya da API anahtarı ile kesinleşir)" }
+                }
+                // 2) ritme oturan sahneler
+                stage = "Sahneler ritme göre bölünüyor…"
+                var sc = Planner.segment(lines, an.durationMs, an.beatsMs)
+                scenes = sc
+                // 3) yönetmen promptları
+                stage = "Sözlerin anlamı ve duygusu sahnelere çevriliyor…"
+                val useNano = prefs.preferNano && NanoEngine.prepare { stage = it }
+                val plan = when {
+                    useNano -> Planner.writeWithNano(songTitle, style, extraPrompt, lines, sc) { i -> progress = i / sc.size.toFloat() }
+                        .also { engineInfo += " · Metin: Gemini Nano" }
+                    cl != null -> try {
+                        Planner.writeWithCloud(cl, prefs.textModel, songTitle, style, extraPrompt, aspect, lines, sc).also { engineInfo += " · Metin: Gemini API" }
+                    } catch (e: Exception) {
+                        engineInfo += " · Metin: yedek"; Planner.Plan("", sc.map { it.copy(prompt = Planner.fallbackPrompt(it, style, extraPrompt)) })
+                    }
+                    else -> Planner.Plan("", sc.map { it.copy(prompt = Planner.fallbackPrompt(it, style, extraPrompt)) }).also { engineInfo += " · Metin: yedek" }
+                }
+                bible = plan.bible; sc = plan.scenes; scenes = sc
+                // 4) görseller
+                generateImages(sc.map { it.id })
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) { error = e.message } finally { busy = false; stage = "" }
+        }
+    }
+
+    private suspend fun generateImages(ids: List<Int>) = coroutineScope {
+        stage = "Sahne görselleri üretiliyor…"
+        val cl = cloud(); val sem = Semaphore(3); var done = 0
+        ids.map { id ->
+            launch {
+                sem.withPermit {
+                    val s = scenes.firstOrNull { it.id == id } ?: return@withPermit
+                    if (s.userPhoto) return@withPermit
+                    update(id) { it.copy(status = SceneStatus.WORKING, error = null) }
+                    try {
+                        val f = File(work, "scene_${id}_${System.currentTimeMillis()}.jpg")
+                        val src = images.generate(Planner.finalPrompt(s, bible, style, aspect), aspect.w, aspect.h,
+                            seed = 1000 + id, out = f, cloud = cl, imageModel = prefs.imageModel)
+                        update(id) { it.copy(imagePath = f.path, status = SceneStatus.DONE, source = src) }
+                    } catch (e: Exception) {
+                        update(id) { it.copy(status = SceneStatus.FAILED, error = e.message) }
+                    }
+                    done++; progress = done / ids.size.toFloat()
+                }
+            }
+        }.joinAll()
+    }
+
+    private fun update(id: Int, f: (Scene) -> Scene) { scenes = scenes.map { if (it.id == id) f(it) else it } }
+
+    // ---------- sahne düzenleme ----------
+    fun regenerate(id: Int) = viewModelScope.launch {
+        update(id) { it.copy(userPhoto = false) }
+        generateImages(listOf(id)); stage = ""
+    }
+    fun editPrompt(id: Int, p: String) { update(id) { it.copy(prompt = p) }; regenerate(id) }
+    fun setPhoto(id: Int, uri: Uri) = viewModelScope.launch {
+        val f = File(work, "photo_${id}_${System.currentTimeMillis()}.jpg")
+        withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)!!.use { i -> f.outputStream().use { i.copyTo(it) } } }
+        update(id) { it.copy(imagePath = f.path, userPhoto = true, status = SceneStatus.DONE, source = "Fotoğrafın") }
+    }
+    fun deleteScene(id: Int) {
+        val list = scenes.toMutableList(); val i = list.indexOfFirst { it.id == id }
+        if (i < 0 || list.size <= 1) return
+        val s = list.removeAt(i)
+        if (i > 0) list[i - 1] = list[i - 1].copy(endMs = s.endMs) else list[0] = list[0].copy(startMs = 0)
+        scenes = list
+    }
+
+    // ---------- video ----------
+    fun render() {
+        val an = analysis ?: return
+        if (scenes.any { it.imagePath == null }) { error = "Görseli olmayan sahneler var, yenile ya da fotoğraf ekle"; return }
+        job?.cancel()
+        job = viewModelScope.launch {
+            screen = Screen.EXPORT; busy = true; error = null; progress = 0f; outputUri = null; social = null
+            val socialJob = async { runCatching { Planner.socialText(cloud(), prefs.textModel, songTitle, lines) }.getOrNull() }
+            try {
+                val v = File(ctx.cacheDir, "v.mp4"); val a = File(ctx.cacheDir, "a.m4a"); val out = File(ctx.cacheDir, "klip.mp4")
+                stage = "Video çiziliyor…"
+                withContext(Dispatchers.Default) {
+                    VideoRenderer(aspect, scenes, lines, an, songTitle, karaoke)
+                        .render(v, { progress = it * 0.9f }, { !isActive })
+                }
+                stage = "Ses ekleniyor…"
+                withContext(Dispatchers.Default) {
+                    AudioTools.transcodeToAac(songFile.path, a, an.durationMs * 1000)
+                    AudioTools.mux(v, a, out)
+                }
+                stage = "Galeriye kaydediliyor…"
+                outputUri = withContext(Dispatchers.IO) { saveToGallery(out) }
+                v.delete(); a.delete()
+                progress = 1f
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) { error = "Video oluşturulamadı: ${e.message}" } finally { busy = false; stage = "" }
+            social = socialJob.await()
+        }
+    }
+
+    private fun saveToGallery(f: File): Uri {
+        val name = "SozKlip_${songTitle.take(30).replace(Regex("[^\\p{L}\\p{N}]+"), "_")}_${aspect.label.replace(':', 'x')}_${System.currentTimeMillis() / 1000}.mp4"
+        val cv = ContentValues().apply {
+            put(MediaStore.Video.Media.DISPLAY_NAME, name)
+            put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+            if (Build.VERSION.SDK_INT >= 29) { put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/SozKlip"); put(MediaStore.Video.Media.IS_PENDING, 1) }
+        }
+        val r = ctx.contentResolver
+        val uri = r.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv)!!
+        r.openOutputStream(uri)!!.use { o -> f.inputStream().use { it.copyTo(o) } }
+        if (Build.VERSION.SDK_INT >= 29) r.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
+        return uri
+    }
+
+    fun shareIntent(): Intent? = outputUri?.let {
+        Intent.createChooser(Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, it)
+            .putExtra(Intent.EXTRA_TEXT, social ?: songTitle).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Paylaş")
+    }
+
+    fun cancel() { job?.cancel(); busy = false; stage = "" }
+}

@@ -1,0 +1,251 @@
+package com.virtus.sozklip.render
+
+import android.graphics.*
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.MediaMuxer
+import android.os.Build
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.util.LruCache
+import com.virtus.sozklip.data.Aspect
+import com.virtus.sozklip.data.LyricLine
+import com.virtus.sozklip.data.Motion
+import com.virtus.sozklip.data.Scene
+import java.io.File
+import kotlin.math.exp
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Kendi video motorumuz: Canvas -> H.264 kodlayıcı yüzeyi.
+ * Ken Burns hareketi, çapraz geçiş (dissolve), ritme göre nabız, karaoke altyazı, açılış başlığı.
+ */
+class VideoRenderer(
+    private val aspect: Aspect,
+    private val scenes: List<Scene>,
+    private val lines: List<LyricLine>,
+    private val analysis: AudioTools.Analysis,
+    private val title: String,
+    private val karaoke: Boolean,
+) {
+    private val W = aspect.w; private val H = aspect.h
+    private val fps = 30
+    private val xfadeMs = 450L
+    private val cache = object : LruCache<Int, Bitmap>(4) {}
+
+    private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+    private val vignette = Paint().apply {
+        shader = RadialGradient(W / 2f, H / 2f, max(W, H) * 0.75f,
+            intArrayOf(Color.TRANSPARENT, Color.TRANSPARENT, Color.argb(170, 0, 0, 0)), floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP)
+    }
+    private val bottomShade = Paint().apply {
+        shader = LinearGradient(0f, H * 0.55f, 0f, H.toFloat(), Color.TRANSPARENT, Color.argb(190, 0, 0, 0), Shader.TileMode.CLAMP)
+    }
+    private val textSize = if (H > W) W * 0.064f else H * 0.068f
+    private val typeface = Typeface.create("sans-serif-black", Typeface.BOLD)
+    private val dimPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.typeface = this@VideoRenderer.typeface; textSize = this@VideoRenderer.textSize
+        color = Color.argb(150, 255, 255, 255); setShadowLayer(10f, 0f, 3f, Color.argb(200, 0, 0, 0))
+    }
+    private val litPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.typeface = this@VideoRenderer.typeface; textSize = this@VideoRenderer.textSize
+        color = Color.WHITE; setShadowLayer(22f, 0f, 0f, Color.rgb(255, 61, 139))
+    }
+    private val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.typeface = this@VideoRenderer.typeface; textSize = this@VideoRenderer.textSize * 1.5f
+        color = Color.WHITE; setShadowLayer(28f, 0f, 0f, Color.rgb(177, 76, 255))
+    }
+    private val layouts = HashMap<Int, StaticLayout>()
+
+    fun render(out: File, progress: (Float) -> Unit, cancelled: () -> Boolean) {
+        val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, W, H).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, if (max(W, H) >= 1920) 14_000_000 else 10_000_000)
+            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            if (Build.VERSION.SDK_INT >= 29) setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+        }
+        val enc = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        enc.configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        val surface = enc.createInputSurface()
+        enc.start()
+        val muxer = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+        val frameUs = 1_000_000L / fps
+        var drainError: Throwable? = null
+        val drainer = Thread {
+            try {
+                val info = MediaCodec.BufferInfo(); var track = -1; var n = 0L
+                while (true) {
+                    val o = enc.dequeueOutputBuffer(info, 10_000)
+                    if (o == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) { track = muxer.addTrack(enc.outputFormat); muxer.start() }
+                    else if (o >= 0) {
+                        val b = enc.getOutputBuffer(o)!!
+                        if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 && info.size > 0 && track >= 0) {
+                            info.presentationTimeUs = n++ * frameUs // kare sayısına göre kesin zaman damgası
+                            b.position(info.offset); b.limit(info.offset + info.size)
+                            muxer.writeSampleData(track, b, info)
+                        }
+                        enc.releaseOutputBuffer(o, false)
+                        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+                    }
+                }
+            } catch (t: Throwable) { drainError = t }
+        }.apply { start() }
+
+        val total = (analysis.durationMs * fps / 1000).toInt()
+        try {
+            for (f in 0 until total) {
+                if (cancelled() || drainError != null) break
+                val t = f * 1000L / fps
+                val c = surface.lockHardwareCanvas()
+                try { drawFrame(c, t) } finally { surface.unlockCanvasAndPost(c) }
+                if (f % 15 == 0) progress(f / total.toFloat())
+            }
+        } finally {
+            enc.signalEndOfInputStream()
+            drainer.join(20_000)
+            runCatching { enc.stop() }; enc.release(); surface.release()
+            runCatching { muxer.stop() }; muxer.release()
+            cache.evictAll()
+        }
+        drainError?.let { throw it }
+        if (cancelled()) throw InterruptedException("iptal")
+        progress(1f)
+    }
+
+    private fun bitmapFor(i: Int): Bitmap? {
+        cache.get(i)?.let { return it }
+        val path = scenes[i].imagePath ?: return null
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, o)
+        if (o.outWidth <= 0) return null
+        var s = 1
+        while (o.outWidth / (s * 2) >= W && o.outHeight / (s * 2) >= H) s *= 2
+        val b = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = s }) ?: return null
+        cache.put(i, b); return b
+    }
+
+    private fun sceneIndexAt(t: Long): Int {
+        var i = scenes.indexOfLast { it.startMs <= t }
+        if (i < 0) i = 0
+        return i
+    }
+
+    private fun drawFrame(c: Canvas, t: Long) {
+        c.drawColor(Color.BLACK)
+        val i = sceneIndexAt(t)
+        val sc = scenes[i]
+        val pulse = beatPulse(t)
+        // çapraz geçiş: sahne başında önceki sahneyi alttan göster
+        val intoScene = t - sc.startMs
+        if (i > 0 && intoScene < xfadeMs / 2) {
+            drawScene(c, i - 1, t, 255, pulse)
+            val a = ((intoScene + xfadeMs / 2f) / xfadeMs).coerceIn(0f, 1f)
+            drawScene(c, i, t, (a * 255).toInt(), pulse)
+        } else if (i < scenes.lastIndex && sc.endMs - t < xfadeMs / 2) {
+            drawScene(c, i, t, 255, pulse)
+            val a = ((xfadeMs / 2f - (sc.endMs - t)) / xfadeMs).coerceIn(0f, 1f)
+            drawScene(c, i + 1, t, (a * 255).toInt(), pulse)
+        } else drawScene(c, i, t, 255, pulse)
+
+        c.drawRect(0f, 0f, W.toFloat(), H.toFloat(), vignette)
+        // son 1.2 sn kararma
+        val tail = analysis.durationMs - t
+        if (tail < 1200) c.drawColor(Color.argb(((1 - tail / 1200f) * 255).toInt().coerceIn(0, 255), 0, 0, 0))
+
+        val first = lines.firstOrNull()?.startMs ?: Long.MAX_VALUE
+        if (t < min(first - 300, 6000L)) drawTitle(c, t, min(first - 300, 6000L))
+        if (karaoke) drawLyrics(c, t)
+    }
+
+    private fun drawScene(c: Canvas, i: Int, t: Long, alpha: Int, pulse: Float) {
+        val sc = scenes[i]
+        val bmp = bitmapFor(i)
+        if (bmp == null) { c.drawColor(Color.argb(alpha, 23, 17, 31)); return }
+        val span = (sc.endMs - sc.startMs + xfadeMs).toFloat()
+        val p = ((t - sc.startMs + xfadeMs / 2f) / span).coerceIn(0f, 1f)
+        val e = p * p * (3 - 2 * p) // yumuşak hareket
+        val cover = max(W / bmp.width.toFloat(), H / bmp.height.toFloat())
+        val zoom = when (sc.motion) {
+            Motion.ZOOM_IN -> 1.04f + 0.14f * e
+            Motion.ZOOM_OUT -> 1.18f - 0.14f * e
+            else -> 1.16f
+        } * (1f + 0.022f * pulse)
+        val s = cover * zoom
+        val sw = bmp.width * s; val sh = bmp.height * s
+        val slackX = (sw - W) / 2f; val slackY = (sh - H) / 2f
+        val (dx, dy) = when (sc.motion) {
+            Motion.PAN_LEFT -> slackX * (1 - 2 * e) to 0f
+            Motion.PAN_RIGHT -> -slackX * (1 - 2 * e) to 0f
+            Motion.PAN_UP -> 0f to slackY * (1 - 2 * e)
+            Motion.PAN_DOWN -> 0f to -slackY * (1 - 2 * e)
+            else -> 0f to 0f
+        }
+        val m = Matrix().apply { setScale(s, s); postTranslate((W - sw) / 2f + dx, (H - sh) / 2f + dy) }
+        bmpPaint.alpha = alpha
+        c.drawBitmap(bmp, m, bmpPaint)
+    }
+
+    private fun beatPulse(t: Long): Float {
+        val b = analysis.beatsMs
+        if (b.isEmpty()) return 0f
+        var lo = 0; var hi = b.size - 1
+        while (lo < hi) { val mid = (lo + hi + 1) / 2; if (b[mid] <= t) lo = mid else hi = mid - 1 }
+        if (b[lo] > t) return 0f
+        val str = analysis.strength.getOrElse(lo) { 0.5f }
+        return if (str < 0.35f) 0f else str * exp(-(t - b[lo]) / 140f)
+    }
+
+    private fun layoutFor(idx: Int, text: String, paint: TextPaint): StaticLayout =
+        layouts.getOrPut(idx * 2 + if (paint === litPaint) 1 else 0) {
+            StaticLayout.Builder.obtain(text, 0, text.length, paint, (W * 0.86f).toInt())
+                .setAlignment(Layout.Alignment.ALIGN_CENTER).setLineSpacing(0f, 1.05f).build()
+        }
+
+    private fun drawLyrics(c: Canvas, t: Long) {
+        val idx = lines.indexOfFirst { t >= it.startMs - 150 && t < it.endMs + 250 }
+        if (idx < 0) return
+        val l = lines[idx]
+        c.drawRect(0f, H * 0.55f, W.toFloat(), H.toFloat(), bottomShade)
+        val dim = layoutFor(idx, l.text, dimPaint)
+        val lit = layoutFor(idx, l.text, litPaint)
+        val appear = ((t - (l.startMs - 150)) / 220f).coerceIn(0f, 1f)
+        val vanish = ((l.endMs + 250 - t) / 220f).coerceIn(0f, 1f)
+        val a = min(appear, vanish)
+        val baseY = (if (H > W) H * 0.74f else H * 0.80f) - dim.height / 2f + (1 - appear) * 30f
+        c.save(); c.translate((W - W * 0.86f) / 2f, baseY)
+        dimPaint.alpha = (150 * a).toInt(); dim.draw(c)
+        // karaoke: söylenen kısım parlak
+        val q = ((t - l.startMs).toFloat() / max(1L, l.endMs - l.startMs)).coerceIn(0f, 1f)
+        val chars = (q * l.text.length).toInt()
+        litPaint.alpha = (255 * a).toInt()
+        for (ln in 0 until lit.lineCount) {
+            val ls = lit.getLineStart(ln); val le = lit.getLineEnd(ln)
+            if (chars <= ls) break
+            val x = if (chars >= le) lit.getLineRight(ln) else lit.getPrimaryHorizontal(chars)
+            c.save()
+            c.clipRect(lit.getLineLeft(ln) - 30f, lit.getLineTop(ln).toFloat() - 30f, x, lit.getLineBottom(ln).toFloat() + 30f)
+            lit.draw(c); c.restore()
+        }
+        c.restore()
+    }
+
+    private fun drawTitle(c: Canvas, t: Long, until: Long) {
+        if (title.isBlank() || until < 1500) return
+        val a = min(((t - 300) / 600f), (until - t) / 600f).coerceIn(0f, 1f)
+        if (a <= 0f) return
+        titlePaint.alpha = (255 * a).toInt()
+        val lay = layouts.getOrPut(-1) {
+            StaticLayout.Builder.obtain(title, 0, title.length, titlePaint, (W * 0.84f).toInt())
+                .setAlignment(Layout.Alignment.ALIGN_CENTER).build()
+        }
+        c.save()
+        val sc = 1f + 0.04f * (t / until.toFloat())
+        c.scale(sc, sc, W / 2f, H / 2f)
+        c.translate(W * 0.08f, H / 2f - lay.height / 2f)
+        lay.draw(c); c.restore()
+    }
+}
