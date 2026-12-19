@@ -526,7 +526,9 @@ def install():
     DATA.mkdir(parents=True, exist_ok=True)
     target = DATA / "SozKlipSunucu.exe"
     subprocess.run(["schtasks", "/End", "/TN", "SozKlip Sunucu"], capture_output=True, creationflags=NOWIN)
-    subprocess.run(["taskkill", "/IM", "SozKlipSunucu.exe", "/F"], capture_output=True, creationflags=NOWIN) if EXE != target else None
+    # eski kopyaları kapat ama kendini (ve onefile ana sürecini) değil
+    subprocess.run(["taskkill", "/F", "/FI", "IMAGENAME eq SozKlipSunucu.exe", "/FI", f"PID ne {os.getpid()}", "/FI", f"PID ne {os.getppid()}"],
+                   capture_output=True, creationflags=NOWIN)
     time.sleep(1)
     if EXE != target:
         shutil.copy2(EXE, target)
@@ -573,4 +575,9 @@ if __name__ == "__main__":
     elif "--uninstall" in a:
         uninstall()
     else:
-        install()
+        try:
+            install()
+        except Exception:
+            import traceback
+            log("kurulum hatası: " + traceback.format_exc())
+            msgbox("Kurulum hatası:\n\n" + traceback.format_exc()[-1500:])
