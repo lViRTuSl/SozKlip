@@ -279,6 +279,9 @@ fun SettingsDialog(vm: AppViewModel, onClose: () -> Unit) {
     var tm by remember { mutableStateOf(vm.prefs.textModel) }
     var im by remember { mutableStateOf(vm.prefs.imageModel) }
     var nano by remember { mutableStateOf(vm.prefs.preferNano) }
+    var cfA by remember { mutableStateOf(vm.prefs.cfAccount) }
+    var cfT by remember { mutableStateOf(vm.prefs.cfToken) }
+    var pk by remember { mutableStateOf(vm.prefs.pollKey) }
     AlertDialog(onDismissRequest = onClose, title = { Text("Ayarlar") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -296,10 +299,18 @@ fun SettingsDialog(vm: AppViewModel, onClose: () -> Unit) {
                 TextButton({ vm.checkNano() }) { Text("Nano'yu kontrol et / indir") }
                 OutlinedTextField(tm, { tm = it }, label = { Text("Metin modeli") }, singleLine = true)
                 OutlinedTextField(im, { im = it }, label = { Text("Görsel modeli (Nano Banana)") }, singleLine = true)
-                Text("Nano Banana kotası yoksa görseller otomatik olarak ücretsiz Pollinations ile üretilir.", fontSize = 12.sp,
+                Text("Ücretsiz görsel servisleri (sırayla denenir)", fontWeight = FontWeight.Bold)
+                Text("Cloudflare (önerilen): dash.cloudflare.com → ücretsiz hesap → AI → Workers AI → Use REST API. Günlük ücretsiz kota yüzlerce görsel.",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(cfA, { cfA = it }, label = { Text("Cloudflare Account ID") }, singleLine = true)
+                OutlinedTextField(cfT, { cfT = it }, label = { Text("Cloudflare API Token") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation())
+                Text("Pollinations: enter.pollinations.ai üzerinden ücretsiz anahtar (isteğe bağlı).", fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(pk, { pk = it }, label = { Text("Pollinations anahtarı") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation())
             }
         },
-        confirmButton = { TextButton({ vm.prefs.apiKey = key; vm.prefs.textModel = tm; vm.prefs.imageModel = im; vm.prefs.preferNano = nano; onClose() }) { Text("Kaydet") } },
+        confirmButton = { TextButton({ vm.prefs.apiKey = key; vm.prefs.textModel = tm; vm.prefs.imageModel = im; vm.prefs.preferNano = nano; vm.prefs.cfAccount = cfA; vm.prefs.cfToken = cfT; vm.prefs.pollKey = pk; onClose() }) { Text("Kaydet") } },
         dismissButton = { TextButton(onClose) { Text("Kapat") } })
 }

@@ -138,11 +138,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private suspend fun generateImages(ids: List<Int>): Unit = coroutineScope {
-        stage = "Sahne görselleri üretiliyor…"
         val cl = cloud(); val sem = Semaphore(1); var done = 0
+        images.cfAccount = prefs.cfAccount; images.cfToken = prefs.cfToken; images.pollKey = prefs.pollKey
+        images.reset()
+        var down: String? = null
         ids.map { id ->
             launch {
                 sem.withPermit {
+                    if (down != null) { update(id) { it.copy(status = SceneStatus.FAILED, error = "atlandı") }; return@withPermit }
+                    stage = "Sahne ${done + 1}/${ids.size} görseli üretiliyor…"
                     val s = scenes.firstOrNull { it.id == id } ?: return@withPermit
                     if (s.userPhoto) return@withPermit
                     update(id) { it.copy(status = SceneStatus.WORKING, error = null) }
@@ -151,6 +155,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         val src = images.generate(Planner.finalPrompt(s, bible, style, aspect), aspect.w, aspect.h,
                             seed = 1000 + id, out = f, cloud = cl, imageModel = prefs.imageModel)
                         update(id) { it.copy(imagePath = f.path, status = SceneStatus.DONE, source = src) }
+                    } catch (e: ProviderDown) {
+                        down = e.message; update(id) { it.copy(status = SceneStatus.FAILED, error = "servis yok") }
                     } catch (e: Exception) {
                         update(id) { it.copy(status = SceneStatus.FAILED, error = e.message) }
                     }
@@ -159,6 +165,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }.joinAll()
         // başarısız olanları bir tur daha, yine sırayla dene
+        down?.let { error = "$it\n\nAyarlar'dan ücretsiz bir görsel servisi anahtarı ekleyip \"Başarısız sahneleri yeniden dene\"ye bas."; return@coroutineScope }
         val failed = scenes.filter { it.id in ids && it.status == SceneStatus.FAILED }.map { it.id }
         if (failed.isNotEmpty() && ids.size > 1) { stage = "Başarısız sahneler yeniden deneniyor…"; generateImages(failed) }
     }

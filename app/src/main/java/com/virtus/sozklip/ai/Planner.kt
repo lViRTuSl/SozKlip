@@ -64,14 +64,14 @@ $numbered
         lines.lastOrNull()?.let { if (durationMs - it.endMs > 2500) b += it.endMs }
         // çok kısa sahneleri birleştir
         val merged = mutableListOf(0L)
-        b.drop(1).forEach { t -> if (t - merged.last() >= 3000 || t == durationMs) merged += t }
+        b.drop(1).forEach { t -> if (t - merged.last() >= 4500 || t == durationMs) merged += t }
         if (merged.size > 2 && merged.last() - merged[merged.size - 2] < 1500) merged.removeAt(merged.size - 2)
         // uzun sahneleri böl
         val split = mutableListOf<Long>()
         merged.zipWithNext().forEach { (s, e) ->
             split += s
-            val n = ceil((e - s) / 5500.0).toInt()
-            if (e - s > 7500) for (k in 1 until n) split += s + (e - s) * k / n
+            val n = ceil((e - s) / 6000.0).toInt()
+            if (e - s > 9000) for (k in 1 until n) split += s + (e - s) * k / n
         }
         split += durationMs
         // kesmeleri vuruşa oturt

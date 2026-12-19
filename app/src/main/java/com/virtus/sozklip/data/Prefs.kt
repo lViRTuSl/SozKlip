@@ -13,6 +13,15 @@ class Prefs(ctx: Context) {
     var imageModel: String
         get() = p.getString("imageModel", "gemini-2.5-flash-image") ?: "gemini-2.5-flash-image"
         set(v) = p.edit().putString("imageModel", v.trim()).apply()
+    var cfAccount: String
+        get() = p.getString("cfAccount", "") ?: ""
+        set(v) = p.edit().putString("cfAccount", v.trim()).apply()
+    var cfToken: String
+        get() = p.getString("cfToken", "") ?: ""
+        set(v) = p.edit().putString("cfToken", v.trim()).apply()
+    var pollKey: String
+        get() = p.getString("pollKey", "") ?: ""
+        set(v) = p.edit().putString("pollKey", v.trim()).apply()
     var preferNano: Boolean
         get() = p.getBoolean("preferNano", true)
         set(v) = p.edit().putBoolean("preferNano", v).apply()
