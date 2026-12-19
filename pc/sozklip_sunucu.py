@@ -512,6 +512,13 @@ TASK_XML = """<?xml version="1.0" encoding="UTF-16"?>
 </Task>"""
 
 
+def lan_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.connect(("10.255.255.255", 1)); ip = s.getsockname()[0]; s.close(); return ip
+    except Exception:
+        return "?"
+
+
 def is_admin():
     try:
         return bool(ctypes.windll.shell32.IsUserAnAdmin())
@@ -541,17 +548,32 @@ def install():
     for name, xml in tasks.items():
         f = DATA / (name.replace(" ", "_") + ".xml")
         f.write_text(xml, encoding="utf-16")
-        subprocess.run(["schtasks", "/Create", "/TN", name, "/XML", str(f), "/F"], capture_output=True, creationflags=NOWIN)
-        subprocess.run(["schtasks", "/Run", "/TN", name], capture_output=True, creationflags=NOWIN)
+        for args in (["schtasks", "/Create", "/TN", name, "/XML", str(f), "/F"], ["schtasks", "/Run", "/TN", name]):
+            r = subprocess.run(args, capture_output=True, creationflags=NOWIN)
+            log(f"{' '.join(args[:2])} {name}: {r.returncode} {r.stdout.decode('cp857', 'replace').strip()} {r.stderr.decode('cp857', 'replace').strip()}")
     for proto in ("TCP", "UDP"):
         port = PORT if proto == "TCP" else UDP_PORT
         subprocess.run(["netsh", "advfirewall", "firewall", "delete", "rule", f"name=SozKlip {proto}"], capture_output=True, creationflags=NOWIN)
         subprocess.run(["netsh", "advfirewall", "firewall", "add", "rule", f"name=SozKlip {proto}", "dir=in", "action=allow",
-                        f"protocol={proto}", f"localport={port}", "profile=private,domain"], capture_output=True, creationflags=NOWIN)
-    log("kuruldu")
-    msgbox(f"SözKlip Sunucu {VERSION} kuruldu ve Windows ile birlikte açılacak.\n\n"
-           "Telefonda SözKlip > Bilgisayar > Bilgisayarı bul'a basın.\n"
-           "Not: Ev ağının Windows'ta 'Özel ağ' olarak ayarlı olması gerekir.")
+                        f"protocol={proto}", f"localport={port}", "profile=any"], capture_output=True, creationflags=NOWIN)
+    subprocess.run(["netsh", "advfirewall", "firewall", "delete", "rule", "name=SozKlip Program"], capture_output=True, creationflags=NOWIN)
+    subprocess.run(["netsh", "advfirewall", "firewall", "add", "rule", "name=SozKlip Program", "dir=in", "action=allow",
+                    f"program={target}", "profile=any"], capture_output=True, creationflags=NOWIN)
+    # servis gerçekten dinliyor mu? değilse doğrudan başlat
+    ok = any(up(f"http://127.0.0.1:{PORT}/hello") or time.sleep(1) for _ in range(15))
+    if not ok:
+        log("görev başlamadı, sunucu doğrudan başlatılıyor")
+        subprocess.Popen([str(target), "--server"], creationflags=NOWIN | getattr(subprocess, "DETACHED_PROCESS", 0))
+        ok = any(up(f"http://127.0.0.1:{PORT}/hello") or time.sleep(1) for _ in range(15))
+    ip = lan_ip()
+    log(f"kuruldu, çalışıyor={ok}, ip={ip}")
+    if ok:
+        msgbox(f"SözKlip Sunucu {VERSION} kuruldu ve çalışıyor.\n\nBu bilgisayarın adresi: {ip}\n"
+               "Telefonda SözKlip > Bilgisayar > Bilgisayarı bul'a basın ya da bu adresi yazın.\n\n"
+               f"Kayıt dosyası: {DATA / 'kayit.txt'}")
+    else:
+        msgbox(f"Kurulum bitti ama sunucu başlamadı.\nAyrıntılar: {DATA / 'kayit.txt'}\n"
+               "Bu dosyanın içeriğini Claude'a gönderin.")
 
 
 def uninstall():
@@ -569,7 +591,11 @@ def uninstall():
 if __name__ == "__main__":
     a = sys.argv[1:]
     if "--server" in a:
-        run_server()
+        try:
+            run_server()
+        except Exception:
+            import traceback
+            log("sunucu çöktü: " + traceback.format_exc()); raise
     elif "--desktop" in a:
         run_desktop()
     elif "--uninstall" in a:
