@@ -6,7 +6,7 @@ Modlar:
   --desktop  : her kullanıcı oturumunda başlar (127.0.0.1:8767); ekran görüntüsü, program açma,
                ComfyUI / LM Studio / model indirme gibi masaüstü işleri.
   --uninstall: kaldırır.
-Erişim: kod yok; yalnız yerel ağ (özel IP) adreslerinden gelen istekler kabul edilir. Tüm işler kayda geçer.
+Erişim: kullanıcı kararıyla kısıtlama yok; porta gelen her isteğe cevap verir. Tüm işler kayda geçer.
 """
 import ctypes, csv, io, json, os, secrets, shutil, socket, subprocess, sys, threading, time, urllib.parse, urllib.request, zipfile
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -29,6 +29,25 @@ MODELS = [  # (klasör, dosya, adres, grup) - SözKlip'in kullandığı sabit li
     ("vae", "wan_2.1_vae.safetensors", HF + "Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors", "video"),
 ]
 GGUF_ZIP = "https://github.com/city96/ComfyUI-GGUF/archive/refs/heads/main.zip"
+
+
+if sys.stdout is None or sys.stderr is None:  # --noconsole derlemede print/traceback takılmasın
+    try:
+        DATA.mkdir(parents=True, exist_ok=True)
+        _f = open(DATA / ("stderr_%s.txt" % ("server" if "--server" in sys.argv else "desktop" if "--desktop" in sys.argv else "setup")), "a", encoding="utf-8", buffering=1)
+        sys.stdout = sys.stdout or _f; sys.stderr = sys.stderr or _f
+    except Exception:
+        sys.stdout = sys.stderr = open(os.devnull, "w")
+
+
+class Srv(ThreadingHTTPServer):
+    allow_reuse_address = False  # Windows'ta aynı porta ikinci kopya bağlanmasın
+    daemon_threads = True
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 def log(msg):
@@ -78,6 +97,7 @@ def http_json(url, data=None, timeout=30, headers=None):
 # ---------------------------------------------------------------- ortak HTTP tabanı
 class Base(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
+    timeout = 60
 
     def log_message(self, *a):
         pass
@@ -140,7 +160,16 @@ def dcfg():
     return jload(Path.home() / ".sozklip.json", {})
 
 
+_comfy_cache = {"t": 0, "v": None}
+
+
 def find_comfy():
+    if time.time() - _comfy_cache["t"] < 120:
+        return _comfy_cache["v"]
+    v = _find_comfy(); _comfy_cache.update(t=time.time(), v=v); return v
+
+
+def _find_comfy():
     p = dcfg().get("comfy_dir")
     if p and (Path(p) / "main.py").exists():
         return Path(p)
@@ -149,7 +178,7 @@ def find_comfy():
     for r in roots:
         if not r.exists():
             continue
-        for depth in ("", "*/", "*/*/"):
+        for depth in (("", "*/") if len(str(r)) <= 3 else ("", "*/", "*/*/")):
             try:
                 for m in r.glob(depth + "ComfyUI/main.py"):
                     c = dcfg(); c["comfy_dir"] = str(m.parent); jsave(Path.home() / ".sozklip.json", c)
@@ -312,6 +341,8 @@ class Agent(Base):
         if self.headers.get("X-Local") != jload(DATA / "local.json", {}).get("secret", "-"):
             return self.send_json({"error": "yetkisiz"}, 403)
         p = self.route_path()
+        if p == "/ping":
+            return self.send_json({"ok": True})
         if p == "/status":
             return self.send_json(sozklip_status())
         if p == "/setup":
@@ -347,7 +378,7 @@ def run_desktop():
     threading.Thread(target=lambda: (time.sleep(20), start_comfy() if dcfg().get("autostart", True) and missing(find_comfy(), False) == [] else None), daemon=True).start()
     while True:
         try:
-            ThreadingHTTPServer(("127.0.0.1", AGENT_PORT), Agent).serve_forever()
+            Srv(("127.0.0.1", AGENT_PORT), Agent).serve_forever()
         except Exception as e:
             log("yardımcı hata: " + str(e)); time.sleep(5)
 
@@ -362,11 +393,20 @@ def agent(path, data=None, timeout=120, raw=False):
         return b if raw else json.loads(b or b"{}")
 
 
+_agent = {"up": False}
+
+
+def agent_watch():
+    while True:
+        try:
+            agent("/ping", timeout=3); _agent["up"] = True
+        except Exception:
+            _agent["up"] = False
+        time.sleep(5)
+
+
 def agent_up():
-    try:
-        agent("/status", timeout=3); return True
-    except Exception:
-        return False
+    return _agent["up"]
 
 
 class Server(Base):
@@ -384,17 +424,12 @@ class Server(Base):
 
     def handle_req(self):
         p = self.route_path()
+        if p in ("/", "/durum"):
+            t = f"SozKlip Sunucu {VERSION} calisiyor\nBilgisayar: {socket.gethostname()}\nMasaustu yardimcisi: {'acik' if agent_up() else 'kapali'}\nSizin adresiniz: {self.client_address[0]}\n"
+            return self.send(t.encode(), ct="text/plain; charset=utf-8")
         if p == "/hello":
             return self.send_json({"app": "SozKlip", "version": VERSION, "name": socket.gethostname(), "desktop": agent_up()})
 
-        ip = self.client_address[0]
-        try:
-            import ipaddress
-            ok = ipaddress.ip_address(ip.split("%")[0]).is_private
-        except ValueError:
-            ok = False
-        if not ok:  # yalnız yerel ağ; modemde port açılsa da internetten erişilemez
-            return self.send_json({"error": "yalnız yerel ağ"}, 403)
         if p not in ("/sozklip/status", "/proc") and not p.startswith(("/comfy/", "/llm/", "/fs/list")):
             log(f"{self.client_address[0]} {self.command} {self.path[:200]}")
 
@@ -490,11 +525,20 @@ def run_server():
         jsave(DATA / "local.json", {"secret": secrets.token_urlsafe(24)})
     log(f"sunucu başladı {VERSION}")
     threading.Thread(target=udp_responder, daemon=True).start()
+    threading.Thread(target=agent_watch, daemon=True).start()
     while True:
+        srv = None
         try:
-            ThreadingHTTPServer(("0.0.0.0", PORT), Server).serve_forever()
+            srv = Srv(("0.0.0.0", PORT), Server)
+            log("dinleniyor 0.0.0.0:%d" % PORT)
+            srv.serve_forever()
+        except OSError as e:
+            log("port kullanımda ya da hata: " + str(e)); time.sleep(10)
         except Exception as e:
             log("sunucu hata: " + str(e)); time.sleep(5)
+        finally:
+            if srv:
+                srv.server_close()
 
 
 # ================================================================ KURULUM
