@@ -37,7 +37,7 @@ class LocalDiffusion(ctx: Context, private val http: OkHttpClient) {
     /** İndirir (kaldığı yerden devam eder) ve her dosyayı boyut + SHA-256 ile doğrular. */
     suspend fun download(onProgress: (String, Float) -> Unit) = withContext(Dispatchers.IO) {
         okMark.delete()
-        val metas = files.map { f -> f to head(base + f) }
+        val metas = files.map { f -> f to meta(f) }
         val total = metas.sumOf { it.second.first }.coerceAtLeast(1)
         var doneBytes = 0L
         for ((f, meta) in metas) {
@@ -45,6 +45,8 @@ class LocalDiffusion(ctx: Context, private val http: OkHttpClient) {
             val out = local(f)
             if (!(out.exists() && out.length() == size)) {
                 val part = File(out.path + ".part")
+                var tries = 0
+                while (true) try {
                 var have = if (part.exists()) part.length() else 0L
                 if (have > size) { part.delete(); have = 0 }
                 val req = Request.Builder().url(base + f).apply { if (have > 0) header("Range", "bytes=$have-") }.build()
@@ -63,7 +65,14 @@ class LocalDiffusion(ctx: Context, private val http: OkHttpClient) {
                         }
                     }
                 }
-                if (part.length() != size) throw Exception("Eksik indirme ($f), tekrar dene")
+                if (part.length() != size) throw java.io.IOException("eksik")
+                break
+                } catch (e: java.io.IOException) {
+                    // bağlantı koptu: bekle, kaldığı yerden devam et
+                    if (++tries >= 8) throw Exception("İndirme tamamlanamadı ($f): ${e.message}")
+                    onProgress("Bağlantı koptu, devam ediliyor…", doneBytes / total.toFloat())
+                    kotlinx.coroutines.delay(3000L * tries)
+                }
                 part.renameTo(out)
             }
             if (sha != null) {
@@ -76,12 +85,21 @@ class LocalDiffusion(ctx: Context, private val http: OkHttpClient) {
         onProgress("Hazır", 1f)
     }
 
-    private fun head(url: String): Pair<Long, String?> {
-        http.newCall(Request.Builder().url(url).head().build()).execute().use { r ->
-            val size = (r.header("x-linked-size") ?: r.header("Content-Length"))?.toLongOrNull()
-                ?: throw Exception("Dosya bilgisi alınamadı (HTTP ${r.code})")
-            val etag = (r.header("x-linked-etag") ?: r.header("ETag"))?.trim('"', ' ')?.removePrefix("W/")?.trim('"')
-            return size to etag?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+    /** Boyut ve gerçek SHA-256 Hugging Face API'sinden (lfs.oid). ETag Xet özeti olabildiği için kullanılmaz. */
+    private fun meta(f: String): Pair<Long, String?> {
+        val folder = "sd-turbo/" + f.substringBeforeLast('/')
+        val url = "https://huggingface.co/api/models/v6t2b9/local-image-generator-models/tree/main/$folder"
+        http.newCall(Request.Builder().url(url).build()).execute().use { r ->
+            if (!r.isSuccessful) throw Exception("Dosya bilgisi alınamadı (HTTP ${r.code})")
+            val arr = org.json.JSONArray(r.body!!.string())
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                if (o.optString("path") != "sd-turbo/$f") continue
+                val lfs = o.optJSONObject("lfs")
+                val size = lfs?.optLong("size", -1)?.takeIf { it > 0 } ?: o.getLong("size")
+                return size to lfs?.optString("oid")?.takeIf { it.matches(Regex("[0-9a-f]{64}")) }
+            }
+            throw Exception("Dosya bulunamadı: $f")
         }
     }
 
