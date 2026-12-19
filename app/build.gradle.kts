@@ -11,13 +11,19 @@ android {
         applicationId = "com.virtus.sozklip"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.1.4"
+        versionCode = 6
+        versionName = "0.1.5"
+    }
+    signingConfigs {
+        create("fixed") {
+            storeFile = file("sozklip.jks"); storePassword = "sozklip123"
+            keyAlias = "sozklip"; keyPassword = "sozklip123"
+        }
     }
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("fixed")
         }
     }
     compileOptions {
