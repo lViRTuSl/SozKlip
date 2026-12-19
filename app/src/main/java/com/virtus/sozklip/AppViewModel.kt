@@ -137,7 +137,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private suspend fun generateImages(ids: List<Int>) = coroutineScope {
+    private suspend fun generateImages(ids: List<Int>): Unit = coroutineScope {
         stage = "Sahne görselleri üretiliyor…"
         val cl = cloud(); val sem = Semaphore(1); var done = 0
         ids.map { id ->
