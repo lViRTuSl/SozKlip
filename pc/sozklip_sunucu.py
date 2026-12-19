@@ -12,9 +12,10 @@ import ctypes, csv, io, json, os, secrets, shutil, socket, subprocess, sys, thre
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-VERSION = "0.3.3"
+VERSION = "0.4.0"
 PORT, UDP_PORT, AGENT_PORT = 8765, 8766, 8767
 COMFY, LMS = "http://127.0.0.1:8188", "http://127.0.0.1:1234"
+COMFY_PORTS = (8188, 8000, 8001)  # portable: 8188, ComfyUI Desktop: 8000
 DATA = Path(os.environ.get("ProgramData", "C:/ProgramData")) / "SozKlip"
 EXE = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve()
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -24,6 +25,9 @@ MODELS = [  # (klasör, dosya, adres, grup) - SözKlip'in kullandığı sabit li
     ("text_encoders", "t5xxl_fp8_e4m3fn.safetensors", HF + "comfyanonymous/flux_text_encoders/resolve/main/t5xxl_fp8_e4m3fn.safetensors", "image"),
     ("text_encoders", "clip_l.safetensors", HF + "comfyanonymous/flux_text_encoders/resolve/main/clip_l.safetensors", "image"),
     ("vae", "ae.safetensors", HF + "Comfy-Org/Lumina_Image_2.0_Repackaged/resolve/main/split_files/vae/ae.safetensors", "image"),
+    # zayıf ekran kartı / CPU için hafif model (ilki inemezse ikincisi)
+    ("checkpoints", "DreamShaperXL_Turbo_v2_1.safetensors", HF + "Lykon/dreamshaper-xl-v2-turbo/resolve/main/DreamShaperXL_Turbo_v2_1.safetensors", "light"),
+    ("checkpoints", "sd_xl_turbo_1.0_fp16.safetensors", HF + "stabilityai/sdxl-turbo/resolve/main/sd_xl_turbo_1.0_fp16.safetensors", "light"),
     ("diffusion_models", "wan2.1_t2v_1.3B_fp16.safetensors", HF + "Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/diffusion_models/wan2.1_t2v_1.3B_fp16.safetensors", "video"),
     ("text_encoders", "umt5_xxl_fp8_e4m3fn_scaled.safetensors", HF + "Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors", "video"),
     ("vae", "wan_2.1_vae.safetensors", HF + "Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors", "video"),
@@ -169,10 +173,50 @@ def find_comfy():
     v = _find_comfy(); _comfy_cache.update(t=time.time(), v=v); return v
 
 
+def comfy_up():
+    """ComfyUI'yi bilinen portlarda arar (portable 8188, Desktop 8000)."""
+    global COMFY
+    if up(COMFY + "/system_stats"):
+        return True
+    for port in COMFY_PORTS:
+        u = f"http://127.0.0.1:{port}"
+        if u != COMFY and up(u + "/system_stats"):
+            COMFY = u
+            return True
+    return False
+
+
+def desktop_base():
+    """ComfyUI Desktop'un kurulum klasörü (models/custom_nodes burada)."""
+    cands = [Path(os.environ["APPDATA"]) / "ComfyUI" / "config.json"] if os.environ.get("APPDATA") else []
+    try:
+        cands += list(Path("C:/Users").glob("*/AppData/Roaming/ComfyUI/config.json"))
+    except OSError:
+        pass
+    for c in cands:
+        b = jload(c, {}).get("basePath")
+        if b and (Path(b) / "models").exists():
+            return Path(b)
+    return None
+
+
+def desktop_exe():
+    la = os.environ.get("LOCALAPPDATA")
+    if not la:
+        return None
+    for p in [Path(la) / "Programs" / "@comfyorgcomfyui-electron" / "ComfyUI.exe"] + list(Path(la).glob("Programs/*omfy*/ComfyUI.exe")):
+        if p.exists():
+            return p
+    return None
+
+
 def _find_comfy():
     p = dcfg().get("comfy_dir")
-    if p and (Path(p) / "main.py").exists():
+    if p and ((Path(p) / "main.py").exists() or (Path(p) / "models").exists()):
         return Path(p)
+    b = desktop_base()
+    if b:
+        return b
     home = Path.home()
     roots = [home, home / "Desktop", home / "Downloads", home / "Documents", home / "OneDrive" / "Desktop"] + [Path(f"{d}:/") for d in "CDEF"]
     for r in roots:
@@ -198,11 +242,20 @@ def emb_python(cdir):
 
 def start_comfy():
     global comfy_proc
-    if up(COMFY + "/system_stats"):
+    if comfy_up():
         return True
     cdir = find_comfy()
-    if not cdir:
-        dstate["errors"].append("ComfyUI bulunamadı (ComfyUI portable kurun).")
+    if not (cdir and (cdir / "main.py").exists()):
+        exe = desktop_exe()
+        if not exe:
+            dstate["errors"].append("ComfyUI bulunamadı (ComfyUI Desktop ya da portable kurun).")
+            return False
+        log("ComfyUI Desktop başlatılıyor " + str(exe))
+        subprocess.Popen([str(exe)])
+        for _ in range(150):
+            if comfy_up():
+                return True
+            time.sleep(2)
         return False
     args = [emb_python(cdir), "-s", str(cdir / "main.py"), "--port", "8188", "--disable-auto-launch", "--preview-method", "none"]
     if (cdir.parent / "python_embeded").exists():
@@ -210,7 +263,7 @@ def start_comfy():
     log("ComfyUI başlatılıyor " + str(cdir))
     comfy_proc = subprocess.Popen(args, cwd=str(cdir.parent), creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0))
     for _ in range(120):
-        if up(COMFY + "/system_stats"):
+        if comfy_up():
             return True
         time.sleep(2)
     return False
@@ -313,14 +366,70 @@ def ensure_gguf(cdir):
         f.extractall(cdir / "custom_nodes")
     z.unlink(missing_ok=True)
     (cdir / "custom_nodes" / "ComfyUI-GGUF-main").rename(node)
-    subprocess.run([emb_python(cdir), "-s", "-m", "pip", "install", "gguf"], capture_output=True, timeout=900, creationflags=NOWIN)
+    py = emb_python(cdir)
+    pip = [py, "-s", "-m", "pip", "install", "gguf"]
+    if subprocess.run(pip, capture_output=True, timeout=900, creationflags=NOWIN).returncode:
+        subprocess.run([py, "-m", "ensurepip", "--upgrade"], capture_output=True, timeout=600, creationflags=NOWIN)
+        subprocess.run(pip, capture_output=True, timeout=900, creationflags=NOWIN)
     return True
 
 
-def missing(cdir, video):
+_gpu = {}
+
+
+def gpu_names():
+    if "v" not in _gpu:
+        try:
+            out = subprocess.run(["powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_VideoController).Name"],
+                                 capture_output=True, text=True, timeout=30, creationflags=NOWIN).stdout
+            _gpu["v"] = [x.strip() for x in out.splitlines() if x.strip() and "basic" not in x.lower() and "virtual" not in x.lower()]
+        except Exception:
+            _gpu["v"] = []
+    return _gpu["v"]
+
+
+def comfy_device():
+    try:
+        dv = (http_json(COMFY + "/system_stats", timeout=5).get("devices") or [{}])[0]
+        return {"type": dv.get("type", ""), "name": dv.get("name", ""), "vram": int(dv.get("vram_total", 0) or 0)}
+    except Exception:
+        return None
+
+
+def profile():
+    """flux: ComfyUI ekran kartında ve >=5.5 GB (NVIDIA ya da AMD ROCm); light: CPU / zayıf kart (SDXL Turbo)."""
+    dev = comfy_device() if comfy_up() else None
+    if dev:
+        p = "flux" if dev["type"] == "cuda" and dev["vram"] >= 5.5e9 else "light"
+        try:
+            jsave(DATA / "profile.json", {"p": p, "dev": dev})
+        except Exception:
+            pass
+        return p, dev
+    c = jload(DATA / "profile.json", {})
+    if c.get("p"):
+        return c["p"], c.get("dev")
+    return ("flux" if any("nvidia" in g.lower() for g in gpu_names()) else "light"), None
+
+
+def need_models(cdir, video, prof):
+    """Eksik modeller; her öğe birbirinin yerine geçebilen seçenekler listesi."""
     if not cdir:
         return []
-    return [m for m in MODELS if (video or m[3] == "image") and not (cdir / "models" / m[0] / m[1]).exists()]
+    has = lambda m: (cdir / "models" / m[0] / m[1]).exists()
+    out = []
+    for g in (["image"] + (["video"] if video else [])) if prof == "flux" else ["light"]:
+        ms = [m for m in MODELS if m[3] == g]
+        if g == "light":
+            if not any(has(m) for m in ms):
+                out.append(ms)
+        else:
+            out += [[m] for m in ms if not has(m)]
+    return out
+
+
+def missing(cdir, video, prof=None):
+    return [a[0] for a in need_models(cdir, video, prof or profile()[0])]
 
 
 def setup(video):
@@ -333,15 +442,31 @@ def setup(video):
         if not cdir:
             dstate["errors"].append("ComfyUI bulunamadı. ComfyUI portable'ı indirip açın, sonra tekrar deneyin.")
             return
-        new_node = ensure_gguf(cdir)
-        for sub, name, url, _ in missing(cdir, video):
-            dstate["step"] = "İndiriliyor: " + name
-            download(url, cdir / "models" / sub / name)
-        if new_node and up(COMFY + "/system_stats"):
+        if not comfy_up():
+            dstate["step"] = "ComfyUI başlatılıyor (ekran kartı tespiti)"
+            start_comfy()
+        prof = profile()[0]
+        new_node = ensure_gguf(cdir) if prof == "flux" else False
+        for alts in need_models(cdir, video, prof):
+            for sub, name, url, _ in alts:
+                dstate["step"] = "İndiriliyor: " + name
+                if download(url, cdir / "models" / sub / name):
+                    break
+            else:
+                dstate["errors"].append("İndirilemedi: " + alts[0][1])
+        if new_node and comfy_up():
             if comfy_proc:
                 comfy_proc.terminate(); comfy_proc = None; time.sleep(4)
             else:
-                dstate["errors"].append("Yeni düğüm kuruldu: açık olan ComfyUI'yi kapatın, otomatik yeniden açılır.")
+                ok = False
+                for rp in ("/api/manager/reboot", "/manager/reboot", "/v2/manager/reboot"):
+                    try:
+                        urllib.request.urlopen(COMFY + rp, timeout=10); ok = True; break
+                    except Exception:
+                        pass
+                time.sleep(15)
+                if not ok:
+                    dstate["errors"].append("Yeni düğüm kuruldu: ComfyUI'yi kapatıp yeniden açın.")
         dstate["step"] = "Servisler başlatılıyor"
         start_comfy(); start_lms()
         dstate["step"] = "Hazır"
@@ -353,11 +478,14 @@ def setup(video):
 
 def sozklip_status():
     cdir = find_comfy()
-    return {"comfy": {"dir": str(cdir) if cdir else None, "running": up(COMFY + "/system_stats"),
+    prof, dev = profile()
+    return {"comfy": {"dir": str(cdir) if cdir else None, "running": comfy_up(), "url": COMFY,
+                      "kind": "portable" if cdir and (cdir / "main.py").exists() else "desktop" if cdir else None,
                       "gguf_node": bool(cdir and (cdir / "custom_nodes" / "ComfyUI-GGUF").exists())},
+            "gpu": gpu_names(), "device": dev, "profile": prof,
             "lmstudio": {"running": up(LMS + "/v1/models"), "cli": bool(lms_exe())},
-            "missing_image": [m[1] for m in missing(cdir, False)],
-            "missing_video": [m[1] for m in missing(cdir, True) if m[3] == "video"],
+            "missing_image": [m[1] for m in missing(cdir, False, prof)],
+            "missing_video": [m[1] for m in missing(cdir, True, prof) if m[3] == "video"],
             "busy": dstate["busy"], "step": dstate["step"], "downloads": dstate["downloads"], "errors": dstate["errors"][-5:],
             "user": os.environ.get("USERNAME", "")}
 
@@ -496,6 +624,7 @@ class Server(Base):
             j.pop("plan_prompt", None)
             return self.send_json(j)
         if p.startswith("/comfy/"):
+            comfy_up()
             return self.proxy(COMFY, self.path[6:])
         if p.startswith("/llm/"):
             return self.proxy(LMS, self.path[4:])
@@ -508,6 +637,7 @@ class Server(Base):
         if p == "/sozklip/status":
             st = agent("/status") if agent_up() else {"error": "oturum açık değil"}
             st["desktop"] = "error" not in st
+            st["encoder"] = _enc_cache.get("name") or ("NVIDIA NVENC" if any("nvidia" in g.lower() for g in gpu_names()) else "test edilecek")
             return self.send_json(st)
         if p in ("/sozklip/setup", "/sozklip/start"):
             return self.send_json(agent(p.replace("/sozklip", "") + ("?video=1" if self.q().get("video") == "1" else ""), {}))
@@ -762,9 +892,14 @@ def pick(opts, *keys):
 NAMES = {}
 
 
-def preflight(video):
+def preflight(video, prof="flux"):
     """Gereken her şey hazır mı? Eksikler için açık Türkçe liste döner, yoksa []."""
     miss = []
+    if prof == "light":
+        ck = comfy_choices("CheckpointLoaderSimple", "ckpt_name") or []
+        NAMES["ckpt"] = pick(ck, "dreamshaperxl+turbo", "dreamshaper+turbo", "sd_xl_turbo", "sdxl+turbo", "xl+turbo") \
+            or miss.append("Hafif görsel modeli (models/checkpoints/DreamShaperXL_Turbo_v2_1.safetensors)")
+        return miss
     g = comfy_choices("UnetLoaderGGUF", "unet_name")
     if g is None:
         miss.append("ComfyUI-GGUF düğümü (ComfyUI/custom_nodes/ComfyUI-GGUF) yüklü değil ya da ComfyUI yeniden başlatılmadı")
@@ -798,6 +933,25 @@ def flux_wf(prompt, w, h, seed):
         "7": n("KSampler", {"model": ["1", 0], "seed": seed, "steps": 4, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple",
                             "positive": ["4", 0], "negative": ["5", 0], "latent_image": ["6", 0], "denoise": 1.0}),
         "8": n("VAEDecode", {"samples": ["7", 0], "vae": ["3", 0]}),
+        "9": n("SaveImage", {"images": ["8", 0], "filename_prefix": "sozklip"}),
+    }
+
+
+def light_wf(prompt, w, h, seed, small=False):
+    """SDXL Turbo: CPU ya da zayıf ekran kartı için."""
+    b = (768, 432) if small else (1024, 576)
+    iw, ih = b if w > h else b[::-1] if h > w else ((640, 640) if small else (896, 896))
+    ck = NAMES.get("ckpt") or "DreamShaperXL_Turbo_v2_1.safetensors"
+    steps, cfg, smp, sch = (6, 2.0, "dpmpp_sde", "karras") if "dreamshaper" in ck.lower() else (4, 1.0, "euler_ancestral", "normal")
+    n = lambda c, i: {"class_type": c, "inputs": i}
+    return {
+        "1": n("CheckpointLoaderSimple", {"ckpt_name": ck}),
+        "4": n("CLIPTextEncode", {"text": prompt, "clip": ["1", 1]}),
+        "5": n("CLIPTextEncode", {"text": "text, letters, watermark, blurry, deformed, lowres", "clip": ["1", 1]}),
+        "6": n("EmptyLatentImage", {"width": iw, "height": ih, "batch_size": 1}),
+        "7": n("KSampler", {"model": ["1", 0], "seed": seed, "steps": steps, "cfg": cfg, "sampler_name": smp, "scheduler": sch,
+                            "positive": ["4", 0], "negative": ["5", 0], "latent_image": ["6", 0], "denoise": 1.0}),
+        "8": n("VAEDecode", {"samples": ["7", 0], "vae": ["1", 2]}),
         "9": n("SaveImage", {"images": ["8", 0], "filename_prefix": "sozklip"}),
     }
 
@@ -867,13 +1021,24 @@ def ff(args, cwd):
 _enc_cache = {}
 
 
+ENCODERS = [  # ekran kartına göre ilk çalışan seçilir
+    ("NVIDIA NVENC", ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "20", "-b:v", "0"]),
+    ("AMD AMF", ["-c:v", "h264_amf", "-quality", "quality", "-rc", "cqp", "-qp_i", "20", "-qp_p", "22", "-qp_b", "24"]),
+    ("Intel QSV", ["-c:v", "h264_qsv", "-preset", "medium", "-global_quality", "22"]),
+]
+
+
 def venc():
     if "v" not in _enc_cache:
-        try:
-            ff(["-f", "lavfi", "-i", "color=black:s=256x256:d=0.2", "-c:v", "h264_nvenc", "-f", "null", "-"], str(DATA))
-            _enc_cache["v"] = ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "20", "-b:v", "0"]
-        except Exception:
-            _enc_cache["v"] = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
+        _enc_cache.update(name="İşlemci (x264)", v=["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"])
+        for name, args in ENCODERS:
+            try:
+                ff(["-f", "lavfi", "-i", "color=black:s=320x240:d=0.3", "-pix_fmt", "yuv420p"] + args + ["-f", "null", "-"], str(DATA))
+                _enc_cache.update(name=name, v=args)
+                break
+            except Exception:
+                pass
+        log("kodlayıcı: " + _enc_cache["name"])
     return _enc_cache["v"]
 
 
@@ -904,7 +1069,6 @@ def render(job, d: Path):
         if fr.exists() and any(fr.iterdir()):
             ff(["-stream_loop", "-1", "-framerate", "16", "-i", f"frames_{i}/%04d.png", "-t", f"{dur:.3f}",
                 "-vf", f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={FPS},format=yuv420p"] + venc() + [out], str(d))
-            (d / out).replace(d / final_out)
         else:
             D = max(1, int(dur * FPS))
             z, x, y = (e.format(D=D) for e in MOTION.get(s.get("motion", "ZOOM_IN"), MOTION["ZOOM_IN"]))
@@ -935,7 +1099,7 @@ def run_job(job):
     d = jpath(job["id"])
     try:
         jupdate(job, status="running", error=None)
-        if agent_up() and not (up(COMFY + "/system_stats") and up(LMS + "/v1/models")):
+        if agent_up() and not (comfy_up() and up(LMS + "/v1/models")):
             try:
                 agent("/start", {}, timeout=10)
             except Exception:
@@ -967,21 +1131,29 @@ def run_job(job):
                 s["motion"] = p["motion"]
         jwrite(job)
         # 2) görseller (ComfyUI FLUX) + isteğe bağlı Wan
-        need_gpu = any(not (d / f"scene_{i}.png").exists() or (job.get("video") and not (d / f"frames_{i}").exists())
+        prof, dev = profile()
+        video = bool(job.get("video")) and prof == "flux"
+        job.update(profile=prof, device=(dev or {}).get("name", ""))
+        if job.get("video") and not video:
+            job["note"] = "Bu ekran kartında sahne videosu kapalı; hareketli görsellerle kurgulanıyor."
+        need_gpu = any(not (d / f"scene_{i}.png").exists() or (video and not (d / f"frames_{i}").exists())
                        for i in range(len(job["scenes"])))
-        if need_gpu and not up(COMFY + "/system_stats"):
+        if need_gpu and not comfy_up():
             jupdate(job, step="ComfyUI bekleniyor", progress=0.05)
             for _ in range(90):
-                if up(COMFY + "/system_stats"):
+                if comfy_up():
                     break
                 time.sleep(2)
             else:
                 raise RuntimeError("ComfyUI çalışmıyor. Bilgisayarda bir kullanıcı oturum açmış olmalı.")
-        miss = preflight(job.get("video")) if need_gpu else []
+            prof, dev = profile()
+            video = video and prof == "flux"
+            job.update(profile=prof, device=(dev or {}).get("name", ""))
+        miss = preflight(video, prof) if need_gpu else []
         if miss and agent_up():
             jupdate(job, step="Eksik dosyalar kuruluyor (indirme sürebilir)", stage="kurulum")
             try:
-                agent("/setup" + ("?video=1" if job.get("video") else ""), {}, timeout=10)
+                agent("/setup" + ("?video=1" if video else ""), {}, timeout=10)
             except Exception:
                 pass
             time.sleep(5)
@@ -996,10 +1168,10 @@ def run_job(job):
                 jupdate(job, step="Kuruluyor: " + (", ".join(dl) or st.get("step", "")))
                 time.sleep(5)
             for _ in range(60):
-                if up(COMFY + "/system_stats"):
+                if comfy_up():
                     break
                 time.sleep(2)
-            miss = preflight(job.get("video"))
+            miss = preflight(video, prof)
         if miss and need_gpu:
             raise RuntimeError("Eksik: " + "; ".join(miss) + ". Telefonda Bilgisayar > Eksikleri kur'a basıp bitince Yeniden dene.")
         n = len(job["scenes"])
@@ -1010,11 +1182,13 @@ def run_job(job):
             full = ". ".join(x for x in [plan.get("bible", "")[:450], s["prompt"], "Style: " + job.get("style", ""),
                                           job.get("composition", ""), "single frame, no text, no letters, no watermark"] if x)
             if not img.exists():
-                jupdate(job, step=f"Görsel {i + 1}/{n} (FLUX)", stage="görsel", cur=i, total=n, progress=0.08 + 0.6 * i / n)
-                img.write_bytes(comfy_run(flux_wf(full, job["w"], job["h"], 1000 + i), "9")[0])
+                jupdate(job, step=f"Görsel {i + 1}/{n} ({'FLUX' if prof == 'flux' else 'SDXL Turbo'})", stage="görsel", cur=i, total=n, progress=0.08 + 0.6 * i / n)
+                wf = flux_wf(full, job["w"], job["h"], 1000 + i) if prof == "flux" else \
+                    light_wf(full, job["w"], job["h"], 1000 + i, small=(dev or {}).get("type") == "cpu")
+                img.write_bytes(comfy_run(wf, "9")[0])
                 jupdate(job, last_image=i, cur=i + 1)
             fr = d / f"frames_{i}"
-            if job.get("video") and not fr.exists():
+            if video and not fr.exists():
                 jupdate(job, step=f"Sahne videosu {i + 1}/{n} (Wan)", stage="video", cur=i, total=n, progress=0.08 + 0.75 * i / n)
                 try:
                     frames = comfy_run(wan_wf(full, job["w"] >= job["h"], 1000 + i), "10")

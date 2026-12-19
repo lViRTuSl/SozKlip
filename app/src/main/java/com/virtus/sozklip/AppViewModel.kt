@@ -297,13 +297,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun deleteModel() { localGen.delete(); prefs.localImages = false; localStatus = "" }
 
+    var pcList by mutableStateOf<List<Pair<String, String>>>(emptyList())
     fun findPc() = viewModelScope.launch {
         pcInfo = "Ağda aranıyor…"
-        val h = pc.discover(ctx)
-        if (h == null) { pcInfo = "Bulunamadı. Bilgisayarda SözKlip Sunucu açık ve aynı Wi-Fi'da mı?"; return@launch }
+        val l = pc.discover(ctx)
+        pcList = l
+        if (l.isEmpty()) { pcInfo = "Bulunamadı. Bilgisayarda SözKlip Sunucu açık ve aynı Wi-Fi'da mı?"; return@launch }
+        val (h, name) = l.firstOrNull { it.first == prefs.pcHost } ?: l.first()
         pc.host = h; prefs.pcHost = h
-        val hi = pc.hello()
-        pcInfo = "Bağlı: ${hi?.optString("name") ?: h} ($h)"
+        pcInfo = "Bağlı: $name ($h)" + if (l.size > 1) " · ${l.size} bilgisayar bulundu, aşağıdan seçebilirsin" else ""
     }
     fun setPcHost(h: String) { pc.host = h.trim(); prefs.pcHost = h.trim() }
 

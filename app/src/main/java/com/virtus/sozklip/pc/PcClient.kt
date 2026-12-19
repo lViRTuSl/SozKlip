@@ -23,20 +23,32 @@ class PcClient(base: OkHttpClient) {
     private val JSON = "application/json".toMediaType()
 
     // ---------- bulma ----------
-    suspend fun discover(ctx: Context): String? = withContext(Dispatchers.IO) {
-        udpDiscover() ?: scan(ctx)
+    /** Ağdaki tüm SözKlip bilgisayarları: (ip, ad). */
+    suspend fun discover(ctx: Context): List<Pair<String, String>> = withContext(Dispatchers.IO) {
+        udpDiscover().ifEmpty { scan(ctx)?.let { h -> listOf(h to (hello(h, quick)?.optString("name") ?: h)) } ?: emptyList() }
     }
 
-    private fun udpDiscover(): String? = try {
-        DatagramSocket().use { s ->
-            s.broadcast = true; s.soTimeout = 1500
-            val msg = "SOZKLIP?".toByteArray()
-            s.send(DatagramPacket(msg, msg.size, InetAddress.getByName("255.255.255.255"), 8766))
-            val buf = ByteArray(512); val p = DatagramPacket(buf, buf.size)
-            s.receive(p)
-            if (String(buf, 0, p.length).startsWith("SOZKLIP!")) p.address.hostAddress else null
-        }
-    } catch (_: Exception) { null }
+    private fun udpDiscover(): List<Pair<String, String>> {
+        val out = LinkedHashMap<String, String>()
+        try {
+            DatagramSocket().use { s ->
+                s.broadcast = true; s.soTimeout = 400
+                val msg = "SOZKLIP?".toByteArray()
+                repeat(2) { s.send(DatagramPacket(msg, msg.size, InetAddress.getByName("255.255.255.255"), 8766)) }
+                val end = System.currentTimeMillis() + 1800
+                while (System.currentTimeMillis() < end) {
+                    val buf = ByteArray(1024); val p = DatagramPacket(buf, buf.size)
+                    try { s.receive(p) } catch (_: java.net.SocketTimeoutException) { continue }
+                    val t = String(buf, 0, p.length)
+                    if (t.startsWith("SOZKLIP!")) {
+                        val ip = p.address.hostAddress ?: continue
+                        out[ip] = runCatching { JSONObject(t.substring(8)).optString("name") }.getOrNull()?.ifBlank { null } ?: ip
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return out.toList()
+    }
 
     private suspend fun scan(ctx: Context): String? = coroutineScope {
         val cm = ctx.getSystemService(ConnectivityManager::class.java)

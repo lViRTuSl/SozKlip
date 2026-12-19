@@ -89,11 +89,22 @@ private fun PcStatus(vm: AppViewModel) {
             OutlinedTextField(host, { host = it }, label = { Text("IP") }, singleLine = true, modifier = Modifier.weight(1f))
             IconButton({ vm.setPcHost(host) }) { Icon(Icons.Filled.Check, "Kaydet") }
         }
+        if (vm.pcList.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            vm.pcList.forEach { (ip, name) ->
+                FilterChip(vm.pc.host == ip, { vm.setPcHost(ip); host = ip; vm.pcInfo = "Bağlı: $name ($ip)" }, { Text("$name · $ip") })
+            }
+        }
         val s = st
         if (s != null) {
             val c = s.optJSONObject("comfy"); val l = s.optJSONObject("lmstudio")
             Text("ComfyUI: " + (if (c?.optBoolean("running") == true) "çalışıyor" else "kapalı") + (c?.optString("dir")?.let { if (it != "null") "  ($it)" else "" } ?: ""), fontSize = 13.sp)
             Text("LM Studio: " + if (l?.optBoolean("running") == true) "çalışıyor" else "kapalı", fontSize = 13.sp)
+            val g = s.optJSONArray("gpu"); val dev = s.optJSONObject("device")
+            val gname = dev?.optString("name")?.takeIf { it.isNotBlank() } ?: (if ((g?.length() ?: 0) > 0) g!!.getString(0) else "bilinmiyor")
+            val vram = dev?.optLong("vram") ?: 0L
+            Text("Ekran kartı: $gname" + (if (vram > 0) " (${vram / 1_000_000_000} GB)" else ""), fontSize = 13.sp)
+            Text("Görsel modu: " + (if (s.optString("profile") == "flux") "FLUX (güçlü kart)" else "SDXL Turbo (hafif; sahne videosu kapalı)") +
+                " · Kodlayıcı: " + s.optString("encoder", "-"), fontSize = 13.sp)
             val mi = s.optJSONArray("missing_image"); val mv = s.optJSONArray("missing_video")
             Text("Görsel modelleri: " + if ((mi?.length() ?: 0) == 0) "tamam" else "${mi!!.length()} eksik", fontSize = 13.sp)
             Text("Video modelleri: " + if ((mv?.length() ?: 0) == 0) "tamam" else "${mv!!.length()} eksik", fontSize = 13.sp)
