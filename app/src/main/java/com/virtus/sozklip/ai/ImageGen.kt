@@ -58,12 +58,12 @@ class ImageGen(private val http: OkHttpClient, private val localGen: LocalDiffus
                     if (e.code in 400..499 && e.code != 429) { off += name; break } // kota/anahtar yok
                     delay(8000L shl attempt)
                 } catch (e: HttpCode) {
-                    errors += "$name: HTTP ${e.code}"
+                    errors += "$name: HTTP ${e.code}${if (e.body.isNotBlank()) " (${e.body})" else ""}"
                     if (e.code == 401 || e.code == 403 || e.code == 404 || e.code == 402) { off += name; break }
                     delay(8000L shl attempt) // 429 / 5xx: artan bekleme
-                } catch (e: IOException) { // DNS, bağlantı, zaman aşımı
+                } catch (e: IOException) { // DNS, bağlantı, zaman aşımı: tekrar dene
                     errors += "$name: ${e.javaClass.simpleName}"
-                    off += name; break
+                    if (attempt == 2) off += name else delay(3000)
                 }
             }
         }
@@ -71,7 +71,16 @@ class ImageGen(private val http: OkHttpClient, private val localGen: LocalDiffus
         throw Exception(errors.lastOrNull() ?: "görsel üretilemedi")
     }
 
-    private class HttpCode(val code: Int) : Exception("HTTP $code")
+    private class HttpCode(val code: Int, val body: String = "") : Exception("HTTP $code")
+
+    private fun errBody(s: String?): String {
+        if (s.isNullOrBlank()) return ""
+        return runCatching {
+            val o = JSONObject(s)
+            o.optJSONArray("errors")?.optJSONObject(0)?.optString("message")?.takeIf { it.isNotBlank() }
+                ?: o.optString("error").ifBlank { o.optString("message") }
+        }.getOrNull()?.takeIf { it.isNotBlank() }?.take(140) ?: s.take(140)
+    }
 
     private suspend fun cloudflare(prompt: String, seed: Int): ByteArray = withContext(Dispatchers.IO) {
         val body = JSONObject().put("prompt", prompt.take(2000)).put("steps", 6).put("seed", seed)
@@ -80,7 +89,7 @@ class ImageGen(private val http: OkHttpClient, private val localGen: LocalDiffus
             .header("Authorization", "Bearer ${cfToken.trim()}")
             .post(body.toString().toRequestBody("application/json".toMediaType())).build()
         http.newCall(req).execute().use { r ->
-            if (!r.isSuccessful) throw HttpCode(r.code)
+            if (!r.isSuccessful) throw HttpCode(r.code, errBody(r.body?.string()))
             val img = JSONObject(r.body!!.string()).optJSONObject("result")?.optString("image").orEmpty()
             Base64.decode(img, Base64.DEFAULT)
         }
@@ -93,7 +102,7 @@ class ImageGen(private val http: OkHttpClient, private val localGen: LocalDiffus
         val rb = Request.Builder().url(url)
         if (key.isNotBlank()) rb.header("Authorization", "Bearer ${key.trim()}")
         http.newCall(rb.build()).execute().use { r ->
-            if (!r.isSuccessful) throw HttpCode(r.code)
+            if (!r.isSuccessful) throw HttpCode(r.code, errBody(r.body?.string()))
             r.body!!.bytes()
         }
     }

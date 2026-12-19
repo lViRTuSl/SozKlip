@@ -28,7 +28,7 @@ enum class Screen { HOME, SCENES, EXPORT }
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx get() = getApplication<Application>()
     val prefs = Prefs(app)
-    private val http = OkHttpClient.Builder().connectTimeout(30, TimeUnit.SECONDS).readTimeout(180, TimeUnit.SECONDS).build()
+    private val http = OkHttpClient.Builder().dns(SafeDns.create()).connectTimeout(30, TimeUnit.SECONDS).readTimeout(180, TimeUnit.SECONDS).build()
     val localGen = com.virtus.sozklip.ai.LocalDiffusion(app, http)
     private val images = ImageGen(http, localGen)
     var localStatus by mutableStateOf("")
