@@ -31,7 +31,7 @@ object Lyrics {
     /** Zamanı olmayan sözleri şarkıya karakter uzunluğuna göre yayar (yedek yöntem). */
     fun distribute(lines: List<LyricLine>, durationMs: Long): List<LyricLine> {
         if (lines.isEmpty()) return lines
-        val start = (durationMs * 0.07).toLong()
+        val start = minOf((durationMs * 0.05).toLong(), 10_000L)
         val end = (durationMs * 0.95).toLong()
         val weights = lines.map { it.text.length.coerceAtLeast(8).toDouble() }
         val total = weights.sum()

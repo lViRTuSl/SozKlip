@@ -169,6 +169,11 @@ fun ScenesScreen(vm: AppViewModel) {
                 if (vm.engineInfo.isNotEmpty()) Text(vm.engineInfo, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
             }
         }
+        if (!vm.busy && vm.scenes.any { it.status == SceneStatus.FAILED }) {
+            OutlinedButton({ vm.retryFailed() }, Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
+                Icon(Icons.Filled.Refresh, null); Spacer(Modifier.width(8.dp)); Text("Başarısız sahneleri yeniden dene")
+            }
+        }
         AnimatedVisibility(vm.busy) {
             Column(Modifier.padding(horizontal = 18.dp)) {
                 Text(vm.stage, fontSize = 13.sp, color = Accent)
@@ -217,7 +222,7 @@ private fun SceneCard(aspect: Aspect, s: Scene, onRegen: () -> Unit, onPhoto: ()
             Column(Modifier.weight(1f)) {
                 Text("${s.id + 1}  ·  ${Lyrics.fmt(s.startMs)}–${Lyrics.fmt(s.endMs)}" + if (s.source.isNotEmpty()) "  ·  ${s.source}" else "",
                     fontSize = 12.sp, color = Accent)
-                Text(s.lyrics.ifEmpty { "♪ enstrümantal" }, fontStyle = FontStyle.Italic, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(s.lyrics.ifEmpty { if (s.id == 0) "♪ giriş" else "♪ müzik arası" }, fontStyle = FontStyle.Italic, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(s.prompt, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.clickable(onClick = onEdit))
                 s.error?.let { Text(it, fontSize = 11.sp, color = Accent2, maxLines = 1) }

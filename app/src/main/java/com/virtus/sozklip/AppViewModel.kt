@@ -139,7 +139,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun generateImages(ids: List<Int>) = coroutineScope {
         stage = "Sahne görselleri üretiliyor…"
-        val cl = cloud(); val sem = Semaphore(3); var done = 0
+        val cl = cloud(); val sem = Semaphore(1); var done = 0
         ids.map { id ->
             launch {
                 sem.withPermit {
@@ -158,6 +158,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }.joinAll()
+        // başarısız olanları bir tur daha, yine sırayla dene
+        val failed = scenes.filter { it.id in ids && it.status == SceneStatus.FAILED }.map { it.id }
+        if (failed.isNotEmpty() && ids.size > 1) { stage = "Başarısız sahneler yeniden deneniyor…"; generateImages(failed) }
+    }
+
+    fun retryFailed() = viewModelScope.launch {
+        busy = true
+        try { generateImages(scenes.filter { it.status == SceneStatus.FAILED || it.imagePath == null }.map { it.id }) } finally { busy = false; stage = "" }
     }
 
     private fun update(id: Int, f: (Scene) -> Scene) { scenes = scenes.map { if (it.id == id) f(it) else it } }
