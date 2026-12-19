@@ -169,6 +169,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }.joinAll()
         // başarısız olanları bir tur daha, yine sırayla dene
+        images.localErr?.let { error = "Telefonda üretim çalışmadı: $it\nÇevrimiçi servislerle devam edildi."; images.localErr = null }
         down?.let { error = "$it\n\nAyarlar'dan ücretsiz bir görsel servisi anahtarı ekleyip \"Başarısız sahneleri yeniden dene\"ye bas."; return@coroutineScope }
         val failed = scenes.filter { it.id in ids && it.status == SceneStatus.FAILED }.map { it.id }
         if (failed.isNotEmpty() && ids.size > 1) { stage = "Başarısız sahneler yeniden deneniyor…"; generateImages(failed) }
