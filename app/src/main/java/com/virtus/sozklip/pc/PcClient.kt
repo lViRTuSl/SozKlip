@@ -122,10 +122,20 @@ class PcClient(base: OkHttpClient) {
     // ---------- LM Studio ----------
     suspend fun llmReady(): Boolean = runCatching { JSONObject(get("/llm/v1/models")).optJSONArray("data")?.length() ?: 0 > 0 }.getOrDefault(false)
 
-    suspend fun chat(prompt: String): String {
-        val models = JSONObject(get("/llm/v1/models")).getJSONArray("data")
-        val id = (0 until models.length()).map { models.getJSONObject(it).getString("id") }
-            .firstOrNull { !it.contains("embed", true) } ?: throw Exception("LM Studio'da model yok")
+    /** LM Studio sohbet modelleri (yüklü olan işaretli) ve otomatik seçim. */
+    suspend fun llmModels(): Pair<List<Pair<String, Boolean>>, String> {
+        val o = JSONObject(get("/llm_models"))
+        val a = o.optJSONArray("models") ?: JSONArray()
+        val list = (0 until a.length()).map { a.getJSONObject(it).let { m -> m.getString("id") to m.optBoolean("loaded") } }
+        return list to o.optString("auto").let { if (it == "null") "" else it }
+    }
+
+    suspend fun chat(prompt: String, want: String = ""): String {
+        val list = runCatching { llmModels() }.getOrNull()
+        val id = list?.let { (ms, auto) -> want.takeIf { w -> w.isNotBlank() && ms.any { it.first == w } } ?: auto.ifBlank { null } }
+            ?: JSONObject(get("/llm/v1/models")).getJSONArray("data").let { m ->
+                (0 until m.length()).map { m.getJSONObject(it).getString("id") }.firstOrNull { !it.contains("embed", true) }
+            } ?: throw Exception("LM Studio'da model yok")
         val body = JSONObject().put("model", id).put("temperature", 0.8)
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", prompt)))
         val r = JSONObject(post("/llm/v1/chat/completions", body))

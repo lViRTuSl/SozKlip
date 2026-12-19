@@ -12,7 +12,7 @@ import ctypes, csv, io, json, os, secrets, shutil, socket, subprocess, sys, thre
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-VERSION = "0.3.2"
+VERSION = "0.3.3"
 PORT, UDP_PORT, AGENT_PORT = 8765, 8766, 8767
 COMFY, LMS = "http://127.0.0.1:8188", "http://127.0.0.1:1234"
 DATA = Path(os.environ.get("ProgramData", "C:/ProgramData")) / "SozKlip"
@@ -499,6 +499,12 @@ class Server(Base):
             return self.proxy(COMFY, self.path[6:])
         if p.startswith("/llm/"):
             return self.proxy(LMS, self.path[4:])
+        if p == "/llm_models":
+            try:
+                ms = llm_models()
+                return self.send_json({"models": ms, "auto": pick_llm()})
+            except Exception as e:
+                return self.send_json({"models": [], "auto": None, "error": str(e)})
         if p == "/sozklip/status":
             st = agent("/status") if agent_up() else {"error": "oturum açık değil"}
             st["desktop"] = "error" not in st
@@ -653,14 +659,34 @@ def jupdate(job, **kw):
     job.update(kw); job["updated"] = time.time(); jwrite(job)
 
 
-def llm_chat(prompt, timeout=900):
-    models = http_json(LMS + "/v1/models", timeout=10).get("data", [])
-    mid = next((m["id"] for m in models if "embed" not in m["id"].lower()), None)
+def llm_models():
+    """LM Studio'daki sohbet modelleri; yüklü olanlar işaretli."""
+    try:
+        d = http_json(LMS + "/api/v0/models", timeout=10).get("data", [])
+        out = [{"id": m["id"], "loaded": m.get("state") == "loaded"} for m in d if m.get("type") in ("llm", "vlm")]
+        if out:
+            return out
+    except Exception:
+        pass
+    d = http_json(LMS + "/v1/models", timeout=10).get("data", [])
+    return [{"id": m["id"], "loaded": False} for m in d if "embed" not in m["id"].lower()]
+
+
+def pick_llm(want=""):
+    ms = llm_models()
+    ids = [m["id"] for m in ms]
+    if want and want in ids:
+        return want
+    return next((m["id"] for m in ms if m["loaded"]), ids[0] if ids else None)
+
+
+def llm_chat(prompt, want="", timeout=900):
+    mid = pick_llm(want)
     if not mid:
         raise RuntimeError("LM Studio'da model yok")
     r = http_json(LMS + "/v1/chat/completions", {"model": mid, "temperature": 0.8,
                                                   "messages": [{"role": "user", "content": prompt}]}, timeout=timeout)
-    return r["choices"][0]["message"]["content"]
+    return mid, r["choices"][0]["message"]["content"]
 
 
 def clean_json(s):
@@ -921,14 +947,15 @@ def run_job(job):
                     break
                 time.sleep(2)
         if not (d / "plan.json").exists():
-            jupdate(job, step="Sahne istemleri yazılıyor (Qwen)", stage="istem", progress=0.02)
+            jupdate(job, step="Sahne istemleri yazılıyor (LM Studio)", stage="istem", progress=0.02)
             plan = {"bible": "", "scenes": {}}
             try:
-                o = clean_json(llm_chat(job["plan_prompt"]))
+                mid, txt = llm_chat(job["plan_prompt"], job.get("llm_model", ""))
+                o = clean_json(txt)
                 plan["bible"] = o.get("bible", "")
                 for k, s in enumerate(o.get("scenes", [])):
                     plan["scenes"][str(s.get("i", k))] = {"prompt": s.get("prompt", ""), "motion": str(s.get("motion", "")).upper()}
-                job["engine"] = "Qwen (LM Studio)"
+                job["engine"] = f"{mid} (LM Studio)"
             except Exception as e:
                 job["engine"] = f"yedek istemler ({e})"[:120]
             jsave(d / "plan.json", plan)

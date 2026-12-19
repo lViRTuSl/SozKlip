@@ -31,6 +31,9 @@ class Prefs(ctx: Context) {
     var usePc: Boolean
         get() = p.getBoolean("usePc", true)
         set(v) = p.edit().putBoolean("usePc", v).apply()
+    var llmModel: String
+        get() = p.getString("llmModel", "") ?: ""
+        set(v) = p.edit().putString("llmModel", v).apply()
     var pcVideo: Boolean
         get() = p.getBoolean("pcVideo", false)
         set(v) = p.edit().putBoolean("pcVideo", v).apply()

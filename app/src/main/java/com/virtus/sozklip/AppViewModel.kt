@@ -126,7 +126,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (prefs.usePc && pc.host.isNotBlank() && pc.hello() != null) {
                     stage = "İş bilgisayara gönderiliyor…"
                     val j = org.json.JSONObject().put("title", songTitle).put("style", style).put("composition", aspect.composition)
-                        .put("w", aspect.w).put("h", aspect.h).put("karaoke", karaoke).put("video", prefs.pcVideo).put("duration_ms", an.durationMs)
+                        .put("w", aspect.w).put("h", aspect.h).put("karaoke", karaoke).put("video", prefs.pcVideo).put("llm_model", prefs.llmModel).put("duration_ms", an.durationMs)
                         .put("lines", org.json.JSONArray(lines.map { org.json.JSONObject().put("t", it.text).put("s", it.startMs).put("e", it.endMs) }))
                         .put("scenes", org.json.JSONArray(sc.map {
                             org.json.JSONObject().put("id", it.id).put("s", it.startMs).put("e", it.endMs).put("lyrics", it.lyrics)
@@ -145,7 +145,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val useNano = !pcLlm && prefs.preferNano && NanoEngine.prepare { stage = it }
                 val plan = when {
                     pcLlm -> try {
-                        Planner.writeWithLlm({ pc.chat(it) }, songTitle, style, extraPrompt, aspect, lines, sc).also { engineInfo += " · Metin: Bilgisayar (LM Studio)" }
+                        Planner.writeWithLlm({ pc.chat(it, prefs.llmModel) }, songTitle, style, extraPrompt, aspect, lines, sc).also { engineInfo += " · Metin: Bilgisayar (LM Studio)" }
                     } catch (e: Exception) {
                         engineInfo += " · Metin: yedek"; Planner.Plan("", sc.map { it.copy(prompt = Planner.fallbackPrompt(it, style, extraPrompt)) })
                     }

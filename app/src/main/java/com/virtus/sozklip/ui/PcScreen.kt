@@ -115,6 +115,7 @@ private fun PcStatus(vm: AppViewModel) {
             OutlinedButton({ run { vm.pc.setup(true) } }) { Text("+ Video modelleri") }
         }
         OutlinedButton({ run { vm.pc.startServices() } }) { Text("ComfyUI ve LM Studio'yu başlat") }
+        LlmPicker(vm)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Klip üretiminde bilgisayarı kullan", Modifier.weight(1f)); Switch(usePc, { usePc = it; vm.prefs.usePc = it })
         }
@@ -266,5 +267,39 @@ private fun PcScreenShot(vm: AppViewModel) {
         Button({ load() }) { Icon(Icons.Filled.Refresh, null); Spacer(Modifier.width(6.dp)); Text("Ekranı yenile") }
         Spacer(Modifier.height(10.dp))
         img?.let { Image(it, "Ekran", Modifier.fillMaxWidth()) } ?: Text("Ekran görüntüsü için bilgisayarda bir kullanıcının oturum açmış olması gerekir.", fontSize = 12.sp)
+    }
+}
+
+@Composable
+private fun LlmPicker(vm: AppViewModel) {
+    var sel by remember { mutableStateOf(vm.prefs.llmModel) }
+    var models by remember { mutableStateOf<List<Pair<String, Boolean>>>(emptyList()) }
+    var auto by remember { mutableStateOf("") }
+    var open by remember { mutableStateOf(false) }
+    var err by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    fun load() = scope.launch {
+        runCatching { withContext(Dispatchers.IO) { vm.pc.llmModels() } }
+            .onSuccess { (m, a) -> models = m; auto = a; err = if (m.isEmpty()) "LM Studio'da model bulunamadı" else null }
+            .onFailure { err = "LM Studio'ya ulaşılamadı" }
+    }
+    LaunchedEffect(vm.pc.host) { if (vm.pc.host.isNotBlank()) load() }
+    Column {
+        Text("İstem modeli (LM Studio)", fontWeight = FontWeight.Bold)
+        Box {
+            OutlinedButton({ load(); open = true }, Modifier.fillMaxWidth()) {
+                Text(if (sel.isBlank()) "Otomatik" + (if (auto.isNotBlank()) " ($auto)" else "") else sel, Modifier.weight(1f), maxLines = 1)
+                Icon(Icons.Filled.ArrowDropDown, null)
+            }
+            DropdownMenu(open, { open = false }) {
+                DropdownMenuItem({ Text("Otomatik: yüklü model, yoksa ilk sohbet modeli") }, { sel = ""; vm.prefs.llmModel = ""; open = false })
+                models.forEach { (id, loaded) ->
+                    DropdownMenuItem({ Text(id + if (loaded) "  · yüklü" else "") }, { sel = id; vm.prefs.llmModel = id; open = false })
+                }
+            }
+        }
+        if (sel.isNotBlank() && models.isNotEmpty() && models.none { it.first == sel })
+            Text("Seçili model bilgisayarda yok; otomatik seçilecek.", fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+        err?.let { Text(it, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
