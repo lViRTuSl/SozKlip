@@ -23,7 +23,7 @@ import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-enum class Screen { HOME, SCENES, EXPORT }
+enum class Screen { HOME, SCENES, EXPORT, PC }
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx get() = getApplication<Application>()
@@ -31,6 +31,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val http = OkHttpClient.Builder().dns(SafeDns.create()).connectTimeout(30, TimeUnit.SECONDS).readTimeout(180, TimeUnit.SECONDS).build()
     val localGen = com.virtus.sozklip.ai.LocalDiffusion(app, http)
     private val images = ImageGen(http, localGen)
+    val pc = com.virtus.sozklip.pc.PcClient(http).also { it.host = prefs.pcHost }
+    var pcInfo by mutableStateOf(if (prefs.pcHost.isBlank()) "Bilgisayar bulunmadı" else "Kayıtlı: ${prefs.pcHost}")
     var localStatus by mutableStateOf("")
     var localProgress by mutableStateOf(-1f)
     private var dlJob: Job? = null
@@ -122,8 +124,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 scenes = sc
                 // 3) yönetmen promptları
                 stage = "Sözlerin anlamı ve duygusu sahnelere çevriliyor…"
-                val useNano = prefs.preferNano && NanoEngine.prepare { stage = it }
+                val pcLlm = prefs.usePc && pc.host.isNotBlank() && pc.llmReady()
+                val useNano = !pcLlm && prefs.preferNano && NanoEngine.prepare { stage = it }
                 val plan = when {
+                    pcLlm -> try {
+                        Planner.writeWithLlm({ pc.chat(it) }, songTitle, style, extraPrompt, aspect, lines, sc).also { engineInfo += " · Metin: Bilgisayar (LM Studio)" }
+                    } catch (e: Exception) {
+                        engineInfo += " · Metin: yedek"; Planner.Plan("", sc.map { it.copy(prompt = Planner.fallbackPrompt(it, style, extraPrompt)) })
+                    }
                     useNano -> Planner.writeWithNano(songTitle, style, extraPrompt, lines, sc) { i -> progress = i / sc.size.toFloat() }
                         .also { engineInfo += " · Metin: Gemini Nano" }
                     cl != null -> try {
@@ -143,7 +151,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun generateImages(ids: List<Int>): Unit = coroutineScope {
         val cl = cloud(); val sem = Semaphore(1); var done = 0
-        images.useLocal = prefs.localImages; images.cfAccount = prefs.cfAccount; images.cfToken = prefs.cfToken; images.pollKey = prefs.pollKey
+        images.pc = if (prefs.usePc && pc.host.isNotBlank() && pc.comfyReady()) pc else null; images.useLocal = prefs.localImages; images.cfAccount = prefs.cfAccount; images.cfToken = prefs.cfToken; images.pollKey = prefs.pollKey
         images.reset()
         var down: String? = null
         ids.map { id ->
@@ -159,6 +167,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         val src = images.generate(Planner.finalPrompt(s, bible, style, aspect), aspect.w, aspect.h,
                             seed = 1000 + id, out = f, cloud = cl, imageModel = prefs.imageModel)
                         update(id) { it.copy(imagePath = f.path, status = SceneStatus.DONE, source = src) }
+                        if (prefs.pcVideo && images.pc != null) try {
+                            stage = "Sahne ${done + 1}/${ids.size} videosu bilgisayarda üretiliyor (Wan)…"
+                            val frames = pc.wanVideo(Planner.finalPrompt(s, bible, style, aspect), aspect != Aspect.PORTRAIT, 1000 + id)
+                            val dir = File(work, "frames_${id}_${System.currentTimeMillis()}").apply { mkdirs() }
+                            frames.forEachIndexed { k, b -> File(dir, "%04d.png".format(k)).writeBytes(b) }
+                            update(id) { it.copy(framesDir = dir.path, source = "Bilgisayar (Wan video)") }
+                        } catch (e: Exception) { update(id) { it.copy(error = "video: ${e.message?.take(60)}") } }
                     } catch (e: ProviderDown) {
                         down = e.message; update(id) { it.copy(status = SceneStatus.FAILED, error = "servis yok") }
                     } catch (e: Exception) {
@@ -169,7 +184,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }.joinAll()
         // başarısız olanları bir tur daha, yine sırayla dene
-        images.localErr?.let { error = "Telefonda üretim çalışmadı: $it\nÇevrimiçi servislerle devam edildi."; images.localErr = null }
+        images.localErr?.let { error = "Bir üretim kaynağı çalışmadı: $it\nDiğer kaynaklarla devam edildi."; images.localErr = null }
         down?.let { error = "$it\n\nAyarlar'dan ücretsiz bir görsel servisi anahtarı ekleyip \"Başarısız sahneleri yeniden dene\"ye bas."; return@coroutineScope }
         val failed = scenes.filter { it.id in ids && it.status == SceneStatus.FAILED }.map { it.id }
         if (failed.isNotEmpty() && ids.size > 1) { stage = "Başarısız sahneler yeniden deneniyor…"; generateImages(failed) }
@@ -264,6 +279,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
     fun deleteModel() { localGen.delete(); prefs.localImages = false; localStatus = "" }
+
+    fun findPc() = viewModelScope.launch {
+        pcInfo = "Ağda aranıyor…"
+        val h = pc.discover(ctx)
+        if (h == null) { pcInfo = "Bulunamadı. Bilgisayarda SözKlip Sunucu açık ve aynı Wi-Fi'da mı?"; return@launch }
+        pc.host = h; prefs.pcHost = h
+        val hi = pc.hello()
+        pcInfo = "Bağlı: ${hi?.optString("name") ?: h} ($h)"
+    }
+    fun setPcHost(h: String) { pc.host = h.trim(); prefs.pcHost = h.trim() }
 
     fun cancel() { job?.cancel(); busy = false; stage = "" }
 }

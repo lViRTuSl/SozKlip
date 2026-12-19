@@ -26,3 +26,18 @@ jobs:
           cp app/build/outputs/apk/release/*.apk SozKlip-$V.apk
           gh release view v$V >/dev/null 2>&1 || gh release create v$V --title "SözKlip $V" --notes "Otomatik derleme"
           gh release upload v$V SozKlip-$V.apk --clobber
+  windows:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: pip install pyinstaller pillow
+      - run: pyinstaller --onefile --noconsole --name SozKlipSunucu pc/sozklip_sunucu.py
+      - name: Release
+        shell: bash
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          V=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          gh release upload v$V dist/SozKlipSunucu.exe pc/sozklip_sunucu.py --clobber

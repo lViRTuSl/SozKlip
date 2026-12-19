@@ -35,6 +35,8 @@ class VideoRenderer(
     private val fps = 30
     private val xfadeMs = 450L
     private val cache = object : LruCache<Int, Bitmap>(4) {}
+    private val frameCache = object : LruCache<String, Bitmap>(6) {}
+    private val frameLists = HashMap<Int, List<File>>()
 
     private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private val vignette = Paint().apply {
@@ -109,7 +111,7 @@ class VideoRenderer(
             drainer.join(20_000)
             runCatching { enc.stop() }; enc.release(); surface.release()
             runCatching { muxer.stop() }; muxer.release()
-            cache.evictAll()
+            cache.evictAll(); frameCache.evictAll()
         }
         drainError?.let { throw it }
         if (cancelled()) throw InterruptedException("iptal")
@@ -126,6 +128,19 @@ class VideoRenderer(
         while (o.outWidth / (s * 2) >= W && o.outHeight / (s * 2) >= H) s *= 2
         val b = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = s }) ?: return null
         cache.put(i, b); return b
+    }
+
+    /** Wan klibi varsa: 16 fps kareleri ileri-geri oynatarak sahne süresini doldurur. */
+    private fun videoFrame(i: Int, t: Long): Bitmap? {
+        val dir = scenes[i].framesDir ?: return null
+        val list = frameLists.getOrPut(i) { File(dir).listFiles()?.filter { it.extension == "png" }?.sortedBy { it.name } ?: emptyList() }
+        if (list.size < 2) return null
+        val local = (t - scenes[i].startMs + xfadeMs / 2).coerceAtLeast(0)
+        val n = list.size; val period = 2 * (n - 1)
+        val k = ((local * 16 / 1000) % period).toInt().let { if (it < n) it else period - it }
+        val f = list[k]
+        frameCache.get(f.path)?.let { return it }
+        return BitmapFactory.decodeFile(f.path)?.also { frameCache.put(f.path, it) }
     }
 
     private fun sceneIndexAt(t: Long): Int {
@@ -163,7 +178,7 @@ class VideoRenderer(
 
     private fun drawScene(c: Canvas, i: Int, t: Long, alpha: Int, pulse: Float) {
         val sc = scenes[i]
-        val bmp = bitmapFor(i)
+        val bmp = videoFrame(i, t) ?: bitmapFor(i)
         if (bmp == null) { c.drawColor(Color.argb(alpha, 23, 17, 31)); return }
         val span = (sc.endMs - sc.startMs + xfadeMs).toFloat()
         val p = ((t - sc.startMs + xfadeMs / 2f) / span).coerceIn(0f, 1f)

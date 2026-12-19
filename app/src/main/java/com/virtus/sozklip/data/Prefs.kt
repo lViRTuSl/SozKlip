@@ -25,6 +25,15 @@ class Prefs(ctx: Context) {
     var localImages: Boolean
         get() = p.getBoolean("localImages", false)
         set(v) = p.edit().putBoolean("localImages", v).apply()
+    var pcHost: String
+        get() = p.getString("pcHost", "") ?: ""
+        set(v) = p.edit().putString("pcHost", v.trim()).apply()
+    var usePc: Boolean
+        get() = p.getBoolean("usePc", true)
+        set(v) = p.edit().putBoolean("usePc", v).apply()
+    var pcVideo: Boolean
+        get() = p.getBoolean("pcVideo", false)
+        set(v) = p.edit().putBoolean("pcVideo", v).apply()
     var preferNano: Boolean
         get() = p.getBoolean("preferNano", true)
         set(v) = p.edit().putBoolean("preferNano", v).apply()

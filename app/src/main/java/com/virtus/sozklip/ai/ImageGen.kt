@@ -23,6 +23,7 @@ class ProviderDown(msg: String) : Exception(msg)
  * Ağ hatası (DNS vb.) olan kaynak o oturumda atlanır; hepsi düşerse hızlıca net hata verir, beklemez.
  */
 class ImageGen(private val http: OkHttpClient, private val localGen: LocalDiffusion) {
+    var pc: com.virtus.sozklip.pc.PcClient? = null
     var useLocal = false
     var cfAccount = ""; var cfToken = ""; var pollKey = ""
     private val off = HashSet<String>()
@@ -33,6 +34,10 @@ class ImageGen(private val http: OkHttpClient, private val localGen: LocalDiffus
     fun reset() = off.clear()
 
     suspend fun generate(prompt: String, w: Int, h: Int, seed: Int, out: File, cloud: GeminiCloud?, imageModel: String): String = gate.withLock {
+        pc?.let { c ->
+            if ("PC" !in off) try { out.writeBytes(c.fluxImage(prompt, w, h, seed)); return@withLock "Bilgisayar (FLUX)" }
+            catch (t: Exception) { off += "PC"; localErr = "Bilgisayar: " + (t.message ?: "hata") }
+        }
         if (useLocal && localGen.ready && "Telefon" !in off) {
             try { localGen.save(localGen.generate(prompt.take(400), seed), out); return@withLock "Bu telefon" }
             catch (t: Throwable) { off += "Telefon"; localErr = t.message ?: t.javaClass.simpleName }

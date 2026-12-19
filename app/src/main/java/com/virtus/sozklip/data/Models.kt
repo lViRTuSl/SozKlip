@@ -18,6 +18,7 @@ data class Scene(
     val prompt: String = "",
     val motion: Motion = Motion.ZOOM_IN,
     val imagePath: String? = null,
+    val framesDir: String? = null,
     val userPhoto: Boolean = false,
     val status: SceneStatus = SceneStatus.PENDING,
     val source: String = "",

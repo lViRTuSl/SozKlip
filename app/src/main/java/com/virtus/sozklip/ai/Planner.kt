@@ -98,7 +98,11 @@ $numbered
         lines.joinToString("\n") { "[${Lyrics.fmt(it.startMs)}] ${it.text}" }
 
     suspend fun writeWithCloud(cloud: GeminiCloud, model: String, title: String, style: String, extra: String,
-                               aspect: Aspect, lines: List<LyricLine>, scenes: List<Scene>): Plan {
+                               aspect: Aspect, lines: List<LyricLine>, scenes: List<Scene>): Plan =
+        writeWithLlm({ cloud.text(model, it, json = true) }, title, style, extra, aspect, lines, scenes)
+
+    suspend fun writeWithLlm(ask: suspend (String) -> String, title: String, style: String, extra: String,
+                             aspect: Aspect, lines: List<LyricLine>, scenes: List<Scene>): Plan {
         val sceneList = scenes.joinToString("\n") {
             "#${it.id} ${it.startMs / 1000.0}-${it.endMs / 1000.0}s: ${it.lyrics.ifEmpty { "(instrumental)" }}"
         }
@@ -120,7 +124,7 @@ Tasks:
 2) For EVERY scene id above write one English image prompt (45-80 words) following the CORE RULE, plus a camera move from: zoom_in, zoom_out, pan_left, pan_right, pan_up, pan_down (match the energy).
 Return ONLY JSON: {"bible":"...","scenes":[{"i":0,"prompt":"...","motion":"zoom_in"}]}
 """.trimIndent()
-        val o = JSONObject(GeminiCloud.cleanJson(cloud.text(model, prompt, json = true)))
+        val o = JSONObject(GeminiCloud.cleanJson(ask(prompt)))
         val bible = o.optString("bible")
         val arr = o.optJSONArray("scenes") ?: JSONArray()
         val byId = HashMap<Int, JSONObject>()
