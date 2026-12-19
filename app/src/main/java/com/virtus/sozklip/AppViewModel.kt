@@ -39,7 +39,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var lyricsText by mutableStateOf("")
     var extraPrompt by mutableStateOf("")
     var styleIdx by mutableStateOf(0)
-    var aspect by mutableStateOf(Aspect.PORTRAIT)
+    var aspect by mutableStateOf(Aspect.LANDSCAPE)
     var karaoke by mutableStateOf(true)
     var scenes by mutableStateOf(listOf<Scene>())
     var busy by mutableStateOf(false)

@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -17,3 +19,10 @@ jobs:
         with:
           name: SozKlip-apk
           path: app/build/outputs/apk/release/*.apk
+      - name: Release
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          V=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          cp app/build/outputs/apk/release/*.apk SozKlip-$V.apk
+          gh release view v$V >/dev/null 2>&1 || gh release create v$V --title "SözKlip $V" --notes "Otomatik derleme"
+          gh release upload v$V SozKlip-$V.apk --clobber
