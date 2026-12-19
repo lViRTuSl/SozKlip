@@ -55,6 +55,7 @@ fun App(vm: AppViewModel) {
             Screen.SCENES -> ScenesScreen(vm)
             Screen.EXPORT -> ExportScreen(vm)
             Screen.PC -> PcScreen(vm)
+            Screen.JOBS -> JobsScreen(vm)
         }
     }
     BackHandler(vm.screen != Screen.HOME) {
@@ -107,6 +108,7 @@ fun HomeScreen(vm: AppViewModel, openSettings: () -> Unit) {
                 Text("SözKlip", fontSize = 34.sp, fontWeight = FontWeight.Black, color = Accent)
                 Text("Şarkından yapay zekâ ile klip", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            IconButton({ vm.screen = Screen.JOBS }) { Icon(Icons.Outlined.List, "İşler") }
             IconButton({ vm.screen = Screen.PC }) { Icon(Icons.Outlined.Computer, "Bilgisayar") }
             IconButton(openSettings) { Icon(Icons.Outlined.Settings, "Ayarlar") }
         }

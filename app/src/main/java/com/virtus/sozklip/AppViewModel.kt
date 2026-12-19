@@ -23,7 +23,7 @@ import okhttp3.OkHttpClient
 import java.io.File
 import java.util.concurrent.TimeUnit
 
-enum class Screen { HOME, SCENES, EXPORT, PC }
+enum class Screen { HOME, SCENES, EXPORT, PC, JOBS }
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx get() = getApplication<Application>()
@@ -122,6 +122,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 stage = "Sahneler ritme göre bölünüyor…"
                 var sc = Planner.segment(lines, an.durationMs, an.beatsMs)
                 scenes = sc
+                // bilgisayar varsa tüm ağır iş orada: istem (Qwen), görsel (FLUX), video (Wan), kurgu (ffmpeg/NVENC)
+                if (prefs.usePc && pc.host.isNotBlank() && pc.hello() != null) {
+                    stage = "İş bilgisayara gönderiliyor…"
+                    val j = org.json.JSONObject().put("title", songTitle).put("style", style).put("composition", aspect.composition)
+                        .put("w", aspect.w).put("h", aspect.h).put("karaoke", karaoke).put("video", prefs.pcVideo).put("duration_ms", an.durationMs)
+                        .put("lines", org.json.JSONArray(lines.map { org.json.JSONObject().put("t", it.text).put("s", it.startMs).put("e", it.endMs) }))
+                        .put("scenes", org.json.JSONArray(sc.map {
+                            org.json.JSONObject().put("id", it.id).put("s", it.startMs).put("e", it.endMs).put("lyrics", it.lyrics)
+                                .put("motion", it.motion.name).put("fallback", Planner.fallbackPrompt(it, style, extraPrompt))
+                        }))
+                        .put("plan_prompt", Planner.planPrompt(songTitle, style, extraPrompt, aspect, lines, sc))
+                        .put("mp3_b64", withContext(Dispatchers.IO) { android.util.Base64.encodeToString(songFile.readBytes(), android.util.Base64.NO_WRAP) })
+                    pc.submitJob(j)
+                    com.virtus.sozklip.pc.JobService.start(ctx)
+                    screen = Screen.JOBS
+                    return@launch
+                }
                 // 3) yönetmen promptları
                 stage = "Sözlerin anlamı ve duygusu sahnelere çevriliyor…"
                 val pcLlm = prefs.usePc && pc.host.isNotBlank() && pc.llmReady()

@@ -12,6 +12,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { SozTheme { App(viewModel()) } }
+        if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1)
+        val openJobs = intent?.getBooleanExtra("openJobs", false) == true
+        setContent { SozTheme { val vm: com.virtus.sozklip.AppViewModel = viewModel(); if (openJobs) androidx.compose.runtime.LaunchedEffect(Unit) { vm.screen = com.virtus.sozklip.Screen.JOBS }; App(vm) } }
     }
 }

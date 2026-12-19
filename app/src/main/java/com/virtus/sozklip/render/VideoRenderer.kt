@@ -77,6 +77,7 @@ class VideoRenderer(
         val muxer = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         val frameUs = 1_000_000L / fps
         var drainError: Throwable? = null
+        val encoded = java.util.concurrent.atomic.AtomicLong(0)
         val drainer = Thread {
             try {
                 val info = MediaCodec.BufferInfo(); var track = -1; var n = 0L
@@ -87,6 +88,7 @@ class VideoRenderer(
                         val b = enc.getOutputBuffer(o)!!
                         if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 && info.size > 0 && track >= 0) {
                             info.presentationTimeUs = n++ * frameUs // kare sayısına göre kesin zaman damgası
+                            encoded.set(n)
                             b.position(info.offset); b.limit(info.offset + info.size)
                             muxer.writeSampleData(track, b, info)
                         }
@@ -104,6 +106,9 @@ class VideoRenderer(
                 val t = f * 1000L / fps
                 val c = surface.lockHardwareCanvas()
                 try { drawFrame(c, t) } finally { surface.unlockCanvasAndPost(c) }
+                // kodlayıcı yetişemezse yüzey kareleri düşürüyordu (video kısa çıkıyordu): bekle
+                var w = 0
+                while (f + 1 - encoded.get() > 3 && drainError == null && w++ < 2000) Thread.sleep(2)
                 if (f % 15 == 0) progress(f / total.toFloat())
             }
         } finally {

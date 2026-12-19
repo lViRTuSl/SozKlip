@@ -88,6 +88,17 @@ class PcClient(base: OkHttpClient) {
             if (!r.isSuccessful) throw Exception(err(r.body?.string(), r.code))
         }
     }
+    suspend fun downloadTo(path: String, f: java.io.File) = withContext(Dispatchers.IO) {
+        http.newCall(Request.Builder().url(url + path).build()).execute().use { r ->
+            if (!r.isSuccessful) throw Exception(err(r.body?.string(), r.code))
+            f.outputStream().use { o -> r.body!!.byteStream().copyTo(o) }
+        }
+    }
+    suspend fun submitJob(j: JSONObject): String = JSONObject(post("/jobs", j)).getString("id")
+    suspend fun jobs() = JSONArray(get("/jobs"))
+    suspend fun job(id: String) = JSONObject(get("/jobs/$id"))
+    suspend fun jobAction(id: String, a: String) = post("/jobs/$id/$a")
+
     private fun err(s: String?, code: Int) = runCatching { JSONObject(s ?: "").optString("error") }.getOrNull()?.ifBlank { null } ?: "HTTP $code"
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
 

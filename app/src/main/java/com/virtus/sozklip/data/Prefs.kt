@@ -34,6 +34,9 @@ class Prefs(ctx: Context) {
     var pcVideo: Boolean
         get() = p.getBoolean("pcVideo", false)
         set(v) = p.edit().putBoolean("pcVideo", v).apply()
+    var jobSeen: String
+        get() = p.getString("jobSeen", "{}") ?: "{}"
+        set(v) = p.edit().putString("jobSeen", v).apply()
     var preferNano: Boolean
         get() = p.getBoolean("preferNano", true)
         set(v) = p.edit().putBoolean("preferNano", v).apply()

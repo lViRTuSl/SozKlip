@@ -12,7 +12,7 @@ import ctypes, csv, io, json, os, secrets, shutil, socket, subprocess, sys, thre
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 PORT, UDP_PORT, AGENT_PORT = 8765, 8766, 8767
 COMFY, LMS = "http://127.0.0.1:8188", "http://127.0.0.1:1234"
 DATA = Path(os.environ.get("ProgramData", "C:/ProgramData")) / "SozKlip"
@@ -204,7 +204,7 @@ def start_comfy():
     if not cdir:
         dstate["errors"].append("ComfyUI bulunamadı (ComfyUI portable kurun).")
         return False
-    args = [emb_python(cdir), "-s", str(cdir / "main.py"), "--port", "8188"]
+    args = [emb_python(cdir), "-s", str(cdir / "main.py"), "--port", "8188", "--disable-auto-launch", "--preview-method", "none"]
     if (cdir.parent / "python_embeded").exists():
         args.append("--windows-standalone-build")
     log("ComfyUI başlatılıyor " + str(cdir))
@@ -433,6 +433,29 @@ class Server(Base):
         if p not in ("/sozklip/status", "/proc") and not p.startswith(("/comfy/", "/llm/", "/fs/list")):
             log(f"{self.client_address[0]} {self.command} {self.path[:200]}")
 
+        if p == "/jobs" and self.command == "POST":
+            j = self.jbody(); import base64
+            mp3 = base64.b64decode(j.pop("mp3_b64"))
+            return self.send_json({"id": new_job(j, mp3)})
+        if p == "/jobs":
+            return self.send_json(jobs_list())
+        if p.startswith("/jobs/"):
+            parts = p.split("/")  # /jobs/<id>[/file|/cancel|/delete]
+            jid = parts[2]; j = jread(jid)
+            if not j:
+                return self.send_json({"error": "iş yok"}, 404)
+            act = parts[3] if len(parts) > 3 else ""
+            if act == "file":
+                f = jpath(jid) / Path(self.q().get("name", "final.mp4")).name
+                return self.send(f.read_bytes(), ct="video/mp4" if f.suffix == ".mp4" else "image/png")
+            if act == "cancel":
+                jupdate(j, cancel=True, status="cancelled" if j["status"] == "queued" else j["status"]); return self.send_json({"ok": True})
+            if act == "retry":
+                jupdate(j, cancel=False, status="queued", error=None); _job_event.set(); return self.send_json({"ok": True})
+            if act == "delete":
+                shutil.rmtree(jpath(jid), ignore_errors=True); return self.send_json({"ok": True})
+            j.pop("plan_prompt", None)
+            return self.send_json(j)
         if p.startswith("/comfy/"):
             return self.proxy(COMFY, self.path[6:])
         if p.startswith("/llm/"):
@@ -526,6 +549,8 @@ def run_server():
     log(f"sunucu başladı {VERSION}")
     threading.Thread(target=udp_responder, daemon=True).start()
     threading.Thread(target=agent_watch, daemon=True).start()
+    threading.Thread(target=job_worker, daemon=True).start()
+    threading.Thread(target=lambda: (time.sleep(30), ensure_ffmpeg()), daemon=True).start()
     while True:
         srv = None
         try:
@@ -539,6 +564,351 @@ def run_server():
         finally:
             if srv:
                 srv.server_close()
+
+
+# ================================================================ İŞ KUYRUĞU (bilgisayarda klip üretimi)
+JOBS = DATA / "jobs"
+FFMPEG_ZIP = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip"
+_jobs_lock = threading.Lock()
+_job_event = threading.Event()
+
+
+def ffmpeg_path():
+    f = DATA / "ffmpeg" / "ffmpeg.exe"
+    if f.exists():
+        return str(f)
+    return shutil.which("ffmpeg")
+
+
+def ensure_ffmpeg():
+    if ffmpeg_path():
+        return ffmpeg_path()
+    log("ffmpeg indiriliyor")
+    z = DATA / "ffmpeg.zip"
+    req = urllib.request.Request(FFMPEG_ZIP, headers={"User-Agent": "SozKlip"})
+    with urllib.request.urlopen(req, timeout=120) as r, open(z, "wb") as f:
+        shutil.copyfileobj(r, f, 1 << 20)
+    (DATA / "ffmpeg").mkdir(exist_ok=True)
+    with zipfile.ZipFile(z) as zf:
+        for n in zf.namelist():
+            if n.endswith("/bin/ffmpeg.exe") or n.endswith("/bin/ffprobe.exe"):
+                (DATA / "ffmpeg" / Path(n).name).write_bytes(zf.read(n))
+    z.unlink(missing_ok=True)
+    return ffmpeg_path()
+
+
+def jpath(jid):
+    return JOBS / jid
+
+
+def jread(jid):
+    return jload(jpath(jid) / "job.json", None)
+
+
+def jwrite(job):
+    with _jobs_lock:
+        jsave(jpath(job["id"]) / "job.json", job)
+
+
+def jupdate(job, **kw):
+    job.update(kw); job["updated"] = time.time(); jwrite(job)
+
+
+def llm_chat(prompt, timeout=900):
+    models = http_json(LMS + "/v1/models", timeout=10).get("data", [])
+    mid = next((m["id"] for m in models if "embed" not in m["id"].lower()), None)
+    if not mid:
+        raise RuntimeError("LM Studio'da model yok")
+    r = http_json(LMS + "/v1/chat/completions", {"model": mid, "temperature": 0.8,
+                                                  "messages": [{"role": "user", "content": prompt}]}, timeout=timeout)
+    return r["choices"][0]["message"]["content"]
+
+
+def clean_json(s):
+    s = s.strip()
+    for p in ("```json", "```"):
+        if s.startswith(p):
+            s = s[len(p):]
+    s = s.rstrip("`").strip()
+    i = min([k for k in (s.find("{"), s.find("[")) if k >= 0] or [0])
+    return json.loads(s[i:])
+
+
+def comfy_run(wf, save_node, timeout=1800):
+    pid = http_json(COMFY + "/prompt", {"prompt": wf, "client_id": "sozklip-pc"})["prompt_id"]
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        time.sleep(1.5)
+        h = http_json(COMFY + f"/history/{pid}").get(pid)
+        if not h:
+            continue
+        st = h.get("status", {})
+        if st.get("status_str") == "error":
+            raise RuntimeError("ComfyUI hata: " + json.dumps(st.get("messages"))[:300])
+        imgs = h.get("outputs", {}).get(save_node, {}).get("images")
+        if imgs:
+            out = []
+            for im in imgs:
+                q = urllib.parse.urlencode({"filename": im["filename"], "subfolder": im.get("subfolder", ""), "type": im.get("type", "output")})
+                with urllib.request.urlopen(COMFY + "/view?" + q, timeout=120) as r:
+                    out.append(r.read())
+            return out
+    raise RuntimeError("ComfyUI zaman aşımı")
+
+
+def flux_wf(prompt, w, h, seed):
+    iw, ih = (1280, 720) if w > h else (720, 1280) if h > w else (1024, 1024)
+    n = lambda c, i: {"class_type": c, "inputs": i}
+    return {
+        "1": n("UnetLoaderGGUF", {"unet_name": "flux1-schnell-Q4_K_S.gguf"}),
+        "2": n("DualCLIPLoader", {"clip_name1": "t5xxl_fp8_e4m3fn.safetensors", "clip_name2": "clip_l.safetensors", "type": "flux"}),
+        "3": n("VAELoader", {"vae_name": "ae.safetensors"}),
+        "4": n("CLIPTextEncode", {"text": prompt, "clip": ["2", 0]}),
+        "5": n("CLIPTextEncode", {"text": "", "clip": ["2", 0]}),
+        "6": n("EmptySD3LatentImage", {"width": iw, "height": ih, "batch_size": 1}),
+        "7": n("KSampler", {"model": ["1", 0], "seed": seed, "steps": 4, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple",
+                            "positive": ["4", 0], "negative": ["5", 0], "latent_image": ["6", 0], "denoise": 1.0}),
+        "8": n("VAEDecode", {"samples": ["7", 0], "vae": ["3", 0]}),
+        "9": n("SaveImage", {"images": ["8", 0], "filename_prefix": "sozklip"}),
+    }
+
+
+def wan_wf(prompt, landscape, seed):
+    vw, vh = (832, 480) if landscape else (480, 832)
+    n = lambda c, i: {"class_type": c, "inputs": i}
+    return {
+        "1": n("UNETLoader", {"unet_name": "wan2.1_t2v_1.3B_fp16.safetensors", "weight_dtype": "default"}),
+        "2": n("CLIPLoader", {"clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors", "type": "wan"}),
+        "3": n("VAELoader", {"vae_name": "wan_2.1_vae.safetensors"}),
+        "4": n("CLIPTextEncode", {"text": prompt, "clip": ["2", 0]}),
+        "5": n("CLIPTextEncode", {"text": "blurry, low quality, static, text, watermark, distorted", "clip": ["2", 0]}),
+        "6": n("EmptyHunyuanLatentVideo", {"width": vw, "height": vh, "length": 33, "batch_size": 1}),
+        "7": n("ModelSamplingSD3", {"model": ["1", 0], "shift": 8.0}),
+        "8": n("KSampler", {"model": ["7", 0], "seed": seed, "steps": 20, "cfg": 6.0, "sampler_name": "uni_pc", "scheduler": "simple",
+                            "positive": ["4", 0], "negative": ["5", 0], "latent_image": ["6", 0], "denoise": 1.0}),
+        "9": n("VAEDecode", {"samples": ["8", 0], "vae": ["3", 0]}),
+        "10": n("SaveImage", {"images": ["9", 0], "filename_prefix": "sozklip_wan"}),
+    }
+
+
+def ass_time(ms):
+    ms = max(0, int(ms)); return "%d:%02d:%02d.%02d" % (ms // 3600000, ms // 60000 % 60, ms // 1000 % 60, ms // 10 % 100)
+
+
+def write_ass(job, path):
+    W, H = job["w"], job["h"]
+    fs = int((W if H > W else H) * (0.064 if H > W else 0.068))
+    head = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {W}
+PlayResY: {H}
+WrapStyle: 0
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: K,Segoe UI Black,{fs},&H00FFFFFF,&H70FFFFFF,&H008B3DFF,&H96000000,-1,0,0,0,100,100,0,0,1,3,3,2,{W//14},{W//14},{int(H*(0.20 if H > W else 0.10))},1
+Style: T,Segoe UI Black,{int(fs*1.5)},&H00FFFFFF,&H00FFFFFF,&H00FF4CB1,&H96000000,-1,0,0,0,100,100,0,0,1,4,0,5,{W//12},{W//12},0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    ev = []
+    lines = job.get("lines", [])
+    first = lines[0]["s"] if lines else 10**9
+    if job.get("title") and first > 2500:
+        ev.append(f"Dialogue: 0,{ass_time(300)},{ass_time(min(first - 300, 6000))},T,,0,0,0,,{{\\fad(500,500)}}{job['title']}")
+    if job.get("karaoke", True):
+        for l in lines:
+            words = l["t"].split()
+            if not words:
+                continue
+            dur = max(300, l["e"] - l["s"]) // 10
+            tot = sum(len(x) for x in words) or 1
+            parts = "".join(f"{{\\kf{max(1, dur * len(w) // tot)}}}{w} " for w in words)
+            ev.append(f"Dialogue: 0,{ass_time(l['s'] - 150)},{ass_time(l['e'] + 250)},K,,0,0,0,,{{\\fad(150,200)}}{parts.strip()}")
+    Path(path).write_text(head + "\n".join(ev) + "\n", "utf-8-sig")
+
+
+def ff(args, cwd):
+    r = subprocess.run([ffmpeg_path(), "-y", "-hide_banner", "-loglevel", "error"] + args, cwd=cwd, capture_output=True, creationflags=NOWIN)
+    if r.returncode != 0:
+        raise RuntimeError("ffmpeg: " + r.stderr.decode("utf-8", "replace")[-400:])
+
+
+_enc_cache = {}
+
+
+def venc():
+    if "v" not in _enc_cache:
+        try:
+            ff(["-f", "lavfi", "-i", "color=black:s=256x256:d=0.2", "-c:v", "h264_nvenc", "-f", "null", "-"], str(DATA))
+            _enc_cache["v"] = ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "20", "-b:v", "0"]
+        except Exception:
+            _enc_cache["v"] = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
+    return _enc_cache["v"]
+
+
+MOTION = {
+    "ZOOM_IN": ("min(1+0.15*on/{D},1.15)", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"),
+    "ZOOM_OUT": ("max(1.15-0.15*on/{D},1)", "iw/2-(iw/zoom/2)", "ih/2-(ih/zoom/2)"),
+    "PAN_LEFT": ("1.15", "(iw-iw/zoom)*(1-on/{D})", "ih/2-(ih/zoom/2)"),
+    "PAN_RIGHT": ("1.15", "(iw-iw/zoom)*on/{D}", "ih/2-(ih/zoom/2)"),
+    "PAN_UP": ("1.15", "iw/2-(iw/zoom/2)", "(ih-ih/zoom)*(1-on/{D})"),
+    "PAN_DOWN": ("1.15", "iw/2-(iw/zoom/2)", "(ih-ih/zoom)*on/{D}"),
+}
+XF = 0.5
+
+
+def render(job, d: Path):
+    W, H, FPS = job["w"], job["h"], 30
+    sc = job["scenes"]
+    clips = []
+    for i, s in enumerate(sc):
+        dur = (s["e"] - s["s"]) / 1000 + (XF if i < len(sc) - 1 else 0)
+        out = f"clip_{i:03d}.mp4"
+        clips.append(out)
+        if (d / out).exists():
+            continue
+        jupdate(job, step=f"Kurgu: sahne {i + 1}/{len(sc)}", progress=0.85 + 0.1 * i / len(sc))
+        fr = d / f"frames_{i}"
+        if fr.exists() and any(fr.iterdir()):
+            ff(["-stream_loop", "-1", "-framerate", "16", "-i", f"frames_{i}/%04d.png", "-t", f"{dur:.3f}",
+                "-vf", f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={FPS},format=yuv420p"] + venc() + [out], str(d))
+        else:
+            D = max(1, int(dur * FPS))
+            z, x, y = (e.format(D=D) for e in MOTION.get(s.get("motion", "ZOOM_IN"), MOTION["ZOOM_IN"]))
+            ff(["-i", f"scene_{i}.png",
+                "-vf", f"scale={W*2}:{H*2}:force_original_aspect_ratio=increase,crop={W*2}:{H*2},"
+                       f"zoompan=z='{z}':x='{x}':y='{y}':d={D}:s={W}x{H}:fps={FPS},format=yuv420p",
+                "-frames:v", str(D)] + venc() + [out], str(d))
+    jupdate(job, step="Kurgu: birleştirme, altyazı ve ses", progress=0.96)
+    write_ass(job, d / "subs.ass")
+    total = job["duration_ms"] / 1000
+    inputs, fl, last = [], [], "[0:v]"
+    for c in clips:
+        inputs += ["-i", c]
+    for i in range(1, len(clips)):
+        off = sc[i]["s"] / 1000 - XF / 2
+        fl.append(f"{last}[{i}:v]xfade=transition=fade:duration={XF}:offset={max(0.01, off):.3f}[x{i}]")
+        last = f"[x{i}]"
+    fl.append(f"{last}subtitles=subs.ass,fade=t=out:st={max(0, total - 1.2):.3f}:d=1.2,format=yuv420p[v]")
+    (d / "graph.txt").write_text(";".join(fl), "utf-8")
+    ff(inputs + ["-i", "song.mp3", "-filter_complex_script", "graph.txt", "-map", "[v]", "-map", f"{len(clips)}:a",
+                 "-t", f"{total:.3f}", "-r", str(FPS)] + venc() + ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "final.mp4"], str(d))
+
+
+def run_job(job):
+    d = jpath(job["id"])
+    try:
+        jupdate(job, status="running", error=None)
+        if agent_up() and not (up(COMFY + "/system_stats") and up(LMS + "/v1/models")):
+            try:
+                agent("/start", {}, timeout=10)
+            except Exception:
+                pass
+        # 1) istemler (Qwen / LM Studio)
+        if not up(LMS + "/v1/models") and not (d / "plan.json").exists():
+            for _ in range(30):
+                if up(LMS + "/v1/models"):
+                    break
+                time.sleep(2)
+        if not (d / "plan.json").exists():
+            jupdate(job, step="Sahne istemleri yazılıyor (Qwen)", progress=0.02)
+            plan = {"bible": "", "scenes": {}}
+            try:
+                o = clean_json(llm_chat(job["plan_prompt"]))
+                plan["bible"] = o.get("bible", "")
+                for k, s in enumerate(o.get("scenes", [])):
+                    plan["scenes"][str(s.get("i", k))] = {"prompt": s.get("prompt", ""), "motion": str(s.get("motion", "")).upper()}
+                job["engine"] = "Qwen (LM Studio)"
+            except Exception as e:
+                job["engine"] = f"yedek istemler ({e})"[:120]
+            jsave(d / "plan.json", plan)
+        plan = jload(d / "plan.json", {"bible": "", "scenes": {}})
+        for s in job["scenes"]:
+            p = plan["scenes"].get(str(s["id"]), {})
+            s["prompt"] = p.get("prompt") or s.get("fallback", "")
+            if p.get("motion") in MOTION:
+                s["motion"] = p["motion"]
+        jwrite(job)
+        # 2) görseller (ComfyUI FLUX) + isteğe bağlı Wan
+        if not up(COMFY + "/system_stats"):
+            jupdate(job, step="ComfyUI bekleniyor", progress=0.05)
+            for _ in range(90):
+                if up(COMFY + "/system_stats"):
+                    break
+                time.sleep(2)
+            else:
+                raise RuntimeError("ComfyUI çalışmıyor. Bilgisayarda bir kullanıcı oturum açmış olmalı.")
+        n = len(job["scenes"])
+        for i, s in enumerate(job["scenes"]):
+            if job.get("cancel"):
+                raise RuntimeError("iptal edildi")
+            img = d / f"scene_{i}.png"
+            full = ". ".join(x for x in [plan.get("bible", "")[:450], s["prompt"], "Style: " + job.get("style", ""),
+                                          job.get("composition", ""), "single frame, no text, no letters, no watermark"] if x)
+            if not img.exists():
+                jupdate(job, step=f"Görsel {i + 1}/{n} (FLUX)", progress=0.08 + 0.6 * i / n)
+                img.write_bytes(comfy_run(flux_wf(full, job["w"], job["h"], 1000 + i), "9")[0])
+            fr = d / f"frames_{i}"
+            if job.get("video") and not fr.exists():
+                jupdate(job, step=f"Sahne videosu {i + 1}/{n} (Wan)", progress=0.08 + 0.75 * i / n)
+                try:
+                    frames = comfy_run(wan_wf(full, job["w"] >= job["h"], 1000 + i), "10")
+                    fr.mkdir()
+                    for k, b in enumerate(frames):
+                        (fr / f"{k:04d}.png").write_bytes(b)
+                except Exception as e:
+                    log(f"wan hata sahne {i}: {e}")
+        # 3) kurgu (ffmpeg, NVENC)
+        jupdate(job, step="ffmpeg hazırlanıyor", progress=0.84)
+        ensure_ffmpeg()
+        render(job, d)
+        jupdate(job, status="done", step="Hazır", progress=1.0, size=(d / "final.mp4").stat().st_size)
+        for c in d.glob("clip_*.mp4"):
+            c.unlink(missing_ok=True)
+        log("iş bitti " + job["id"])
+    except Exception as e:
+        log("iş hata " + job["id"] + ": " + str(e))
+        jupdate(job, status="cancelled" if job.get("cancel") else "error", error=str(e)[:500])
+
+
+def job_worker():
+    JOBS.mkdir(parents=True, exist_ok=True)
+    # yarım kalanları yeniden kuyruğa al
+    for jf in JOBS.glob("*/job.json"):
+        j = jload(jf, None)
+        if j and j.get("status") == "running":
+            j["status"] = "queued"; jsave(jf, j)
+    while True:
+        nxt = None
+        for jf in sorted(JOBS.glob("*/job.json"), key=lambda p: p.stat().st_mtime):
+            j = jload(jf, None)
+            if j and j.get("status") == "queued":
+                nxt = j; break
+        if nxt:
+            run_job(nxt)
+        else:
+            _job_event.wait(10); _job_event.clear()
+
+
+def jobs_list():
+    out = []
+    for jf in JOBS.glob("*/job.json"):
+        j = jload(jf, None)
+        if j:
+            out.append({k: j.get(k) for k in ("id", "title", "status", "step", "progress", "error", "created", "updated", "size", "engine")})
+    return sorted(out, key=lambda x: -(x.get("created") or 0))
+
+
+def new_job(j, mp3: bytes):
+    jid = time.strftime("%Y%m%d-%H%M%S") + "-" + secrets.token_hex(2)
+    d = jpath(jid); d.mkdir(parents=True)
+    (d / "song.mp3").write_bytes(mp3)
+    j.update(id=jid, status="queued", step="Sırada", progress=0.0, created=time.time())
+    jwrite(j); _job_event.set()
+    log("yeni iş " + jid + " " + str(j.get("title")))
+    return jid
 
 
 # ================================================================ KURULUM
