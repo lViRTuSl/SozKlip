@@ -12,7 +12,7 @@ import ctypes, csv, io, json, os, secrets, shutil, socket, subprocess, sys, thre
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 PORT, UDP_PORT, AGENT_PORT = 8765, 8766, 8767
 COMFY, LMS = "http://127.0.0.1:8188", "http://127.0.0.1:1234"
 DATA = Path(os.environ.get("ProgramData", "C:/ProgramData")) / "SozKlip"
@@ -23,7 +23,7 @@ MODELS = [  # (klasör, dosya, adres, grup) - SözKlip'in kullandığı sabit li
     ("unet", "flux1-schnell-Q4_K_S.gguf", HF + "city96/FLUX.1-schnell-gguf/resolve/main/flux1-schnell-Q4_K_S.gguf", "image"),
     ("text_encoders", "t5xxl_fp8_e4m3fn.safetensors", HF + "comfyanonymous/flux_text_encoders/resolve/main/t5xxl_fp8_e4m3fn.safetensors", "image"),
     ("text_encoders", "clip_l.safetensors", HF + "comfyanonymous/flux_text_encoders/resolve/main/clip_l.safetensors", "image"),
-    ("vae", "ae.safetensors", HF + "black-forest-labs/FLUX.1-schnell/resolve/main/ae.safetensors", "image"),
+    ("vae", "ae.safetensors", HF + "Comfy-Org/Lumina_Image_2.0_Repackaged/resolve/main/split_files/vae/ae.safetensors", "image"),
     ("diffusion_models", "wan2.1_t2v_1.3B_fp16.safetensors", HF + "Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/diffusion_models/wan2.1_t2v_1.3B_fp16.safetensors", "video"),
     ("text_encoders", "umt5_xxl_fp8_e4m3fn_scaled.safetensors", HF + "Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors", "video"),
     ("vae", "wan_2.1_vae.safetensors", HF + "Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/vae/wan_2.1_vae.safetensors", "video"),
@@ -237,6 +237,29 @@ def start_lms():
     return up(LMS + "/v1/models")
 
 
+def hf_sha(url):
+    """resolve adresinden HF API ile dosyanın gerçek SHA-256 değeri (yoksa None)."""
+    try:
+        rest = url.split("huggingface.co/", 1)[1]
+        repo, path = rest.split("/resolve/main/", 1)
+        folder = path.rsplit("/", 1)[0] if "/" in path else ""
+        for o in http_json(f"https://huggingface.co/api/models/{repo}/tree/main/{folder}", timeout=20):
+            if o.get("path") == path:
+                return (o.get("lfs") or {}).get("oid"), (o.get("lfs") or {}).get("size") or o.get("size")
+    except Exception:
+        pass
+    return None, None
+
+
+def sha256_file(f):
+    import hashlib
+    h = hashlib.sha256()
+    with open(f, "rb") as fp:
+        for b in iter(lambda: fp.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
 def download(url, dest: Path):
     dest.parent.mkdir(parents=True, exist_ok=True)
     part = dest.with_name(dest.name + ".part")
@@ -258,8 +281,20 @@ def download(url, dest: Path):
                         f.write(b); have += len(b); d["done"] = have
             if total and have < total:
                 raise IOError("eksik indirme")
+            if "huggingface.co" in url:
+                d["status"] = "doğrulanıyor"
+                sha, size = hf_sha(url)
+                if size and part.stat().st_size != size:
+                    part.unlink(); raise IOError("boyut tutmuyor")
+                if sha and sha256_file(part) != sha:
+                    part.unlink(); raise IOError("dosya bozuk (SHA-256)")
             part.replace(dest); d["status"] = "tamam"; log("indirildi " + dest.name)
             return True
+        except urllib.error.HTTPError as e:
+            d["status"] = f"HTTP {e.code}"
+            if e.code in (401, 403, 404):
+                break  # erişim yok: tekrar denemek boşuna
+            time.sleep(min(60, 5 * (attempt + 1)))
         except Exception as e:
             d["status"] = f"yeniden deneniyor: {e}"
             time.sleep(min(60, 5 * (attempt + 1)))
@@ -447,6 +482,10 @@ class Server(Base):
             act = parts[3] if len(parts) > 3 else ""
             if act == "file":
                 f = jpath(jid) / Path(self.q().get("name", "final.mp4")).name
+                if self.q().get("thumb") and f.suffix == ".png":
+                    from PIL import Image
+                    im = Image.open(f).convert("RGB"); im.thumbnail((480, 480)); b = io.BytesIO(); im.save(b, "JPEG", quality=80)
+                    return self.send(b.getvalue(), ct="image/jpeg")
                 return self.send(f.read_bytes(), ct="video/mp4" if f.suffix == ".mp4" else "image/png")
             if act == "cancel":
                 jupdate(j, cancel=True, status="cancelled" if j["status"] == "queued" else j["status"]); return self.send_json({"ok": True})
@@ -634,8 +673,23 @@ def clean_json(s):
     return json.loads(s[i:])
 
 
+def comfy_errors(body):
+    try:
+        j = json.loads(body)
+        msgs = []
+        for nid, ne in (j.get("node_errors") or {}).items():
+            for e in ne.get("errors", []):
+                msgs.append(f"{ne.get('class_type', nid)}: {e.get('details') or e.get('message')}")
+        return "; ".join(msgs) or (j.get("error") or {}).get("message") or body[:300]
+    except Exception:
+        return body[:300]
+
+
 def comfy_run(wf, save_node, timeout=1800):
-    pid = http_json(COMFY + "/prompt", {"prompt": wf, "client_id": "sozklip-pc"})["prompt_id"]
+    try:
+        pid = http_json(COMFY + "/prompt", {"prompt": wf, "client_id": "sozklip-pc"})["prompt_id"]
+    except urllib.error.HTTPError as e:
+        raise RuntimeError("ComfyUI isteği reddetti: " + comfy_errors(e.read().decode("utf-8", "replace")))
     t0 = time.time()
     while time.time() - t0 < timeout:
         time.sleep(1.5)
@@ -656,13 +710,62 @@ def comfy_run(wf, save_node, timeout=1800):
     raise RuntimeError("ComfyUI zaman aşımı")
 
 
+def comfy_choices(node, field):
+    try:
+        info = http_json(COMFY + f"/object_info/{node}", timeout=20).get(node)
+    except Exception:
+        return None  # düğüm yok
+    if not info:
+        return None
+    inp = info.get("input", {})
+    spec = inp.get("required", {}).get(field) or inp.get("optional", {}).get(field)
+    if not spec:
+        return []
+    opts = spec[0] if isinstance(spec[0], list) else spec[1].get("options", []) if len(spec) > 1 and isinstance(spec[1], dict) else []
+    return [str(x) for x in opts]
+
+
+def pick(opts, *keys):
+    for k in keys:
+        for o in opts or []:
+            if all(p in o.lower() for p in k.split("+")):
+                return o
+    return None
+
+
+NAMES = {}
+
+
+def preflight(video):
+    """Gereken her şey hazır mı? Eksikler için açık Türkçe liste döner, yoksa []."""
+    miss = []
+    g = comfy_choices("UnetLoaderGGUF", "unet_name")
+    if g is None:
+        miss.append("ComfyUI-GGUF düğümü (ComfyUI/custom_nodes/ComfyUI-GGUF) yüklü değil ya da ComfyUI yeniden başlatılmadı")
+    else:
+        NAMES["unet"] = pick(g, "flux+schnell+.gguf", "flux+.gguf") or miss.append("FLUX GGUF modeli (models/unet/flux1-schnell-Q4_K_S.gguf)")
+    clips = comfy_choices("DualCLIPLoader", "clip_name1") or []
+    NAMES["t5"] = pick(clips, "t5xxl") or miss.append("T5 metin kodlayıcı (models/text_encoders/t5xxl_fp8_e4m3fn.safetensors)")
+    NAMES["clip_l"] = pick(clips, "clip_l") or miss.append("CLIP-L (models/text_encoders/clip_l.safetensors)")
+    vaes = comfy_choices("VAELoader", "vae_name") or []
+    NAMES["vae"] = pick([v for v in vaes if not v.startswith("tae") and "wan" not in v.lower()], "ae.safetensors", "flux", "ae") \
+        or miss.append("FLUX VAE (models/vae/ae.safetensors)")
+    if video:
+        un = comfy_choices("UNETLoader", "unet_name") or []
+        NAMES["wan"] = pick(un, "wan+t2v+1.3b", "wan+1.3b") or miss.append("Wan 2.1 modeli (models/diffusion_models/wan2.1_t2v_1.3B_fp16.safetensors)")
+        cl = comfy_choices("CLIPLoader", "clip_name") or []
+        NAMES["umt5"] = pick(cl, "umt5") or miss.append("UMT5 metin kodlayıcı (models/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors)")
+        NAMES["wanvae"] = pick(vaes, "wan") or miss.append("Wan VAE (models/vae/wan_2.1_vae.safetensors)")
+    return miss
+
+
 def flux_wf(prompt, w, h, seed):
     iw, ih = (1280, 720) if w > h else (720, 1280) if h > w else (1024, 1024)
     n = lambda c, i: {"class_type": c, "inputs": i}
     return {
-        "1": n("UnetLoaderGGUF", {"unet_name": "flux1-schnell-Q4_K_S.gguf"}),
-        "2": n("DualCLIPLoader", {"clip_name1": "t5xxl_fp8_e4m3fn.safetensors", "clip_name2": "clip_l.safetensors", "type": "flux"}),
-        "3": n("VAELoader", {"vae_name": "ae.safetensors"}),
+        "1": n("UnetLoaderGGUF", {"unet_name": NAMES.get("unet") or "flux1-schnell-Q4_K_S.gguf"}),
+        "2": n("DualCLIPLoader", {"clip_name1": NAMES.get("t5") or "t5xxl_fp8_e4m3fn.safetensors", "clip_name2": NAMES.get("clip_l") or "clip_l.safetensors", "type": "flux"}),
+        "3": n("VAELoader", {"vae_name": NAMES.get("vae") or "ae.safetensors"}),
         "4": n("CLIPTextEncode", {"text": prompt, "clip": ["2", 0]}),
         "5": n("CLIPTextEncode", {"text": "", "clip": ["2", 0]}),
         "6": n("EmptySD3LatentImage", {"width": iw, "height": ih, "batch_size": 1}),
@@ -677,9 +780,9 @@ def wan_wf(prompt, landscape, seed):
     vw, vh = (832, 480) if landscape else (480, 832)
     n = lambda c, i: {"class_type": c, "inputs": i}
     return {
-        "1": n("UNETLoader", {"unet_name": "wan2.1_t2v_1.3B_fp16.safetensors", "weight_dtype": "default"}),
-        "2": n("CLIPLoader", {"clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors", "type": "wan"}),
-        "3": n("VAELoader", {"vae_name": "wan_2.1_vae.safetensors"}),
+        "1": n("UNETLoader", {"unet_name": NAMES.get("wan") or "wan2.1_t2v_1.3B_fp16.safetensors", "weight_dtype": "default"}),
+        "2": n("CLIPLoader", {"clip_name": NAMES.get("umt5") or "umt5_xxl_fp8_e4m3fn_scaled.safetensors", "type": "wan"}),
+        "3": n("VAELoader", {"vae_name": NAMES.get("wanvae") or "wan_2.1_vae.safetensors"}),
         "4": n("CLIPTextEncode", {"text": prompt, "clip": ["2", 0]}),
         "5": n("CLIPTextEncode", {"text": "blurry, low quality, static, text, watermark, distorted", "clip": ["2", 0]}),
         "6": n("EmptyHunyuanLatentVideo", {"width": vw, "height": vh, "length": 33, "batch_size": 1}),
@@ -769,7 +872,7 @@ def render(job, d: Path):
         clips.append(out)
         if (d / out).exists():
             continue
-        jupdate(job, step=f"Kurgu: sahne {i + 1}/{len(sc)}", progress=0.85 + 0.1 * i / len(sc))
+        jupdate(job, step=f"Kurgu: sahne {i + 1}/{len(sc)}", stage="kurgu", cur=i, total=len(sc), progress=0.85 + 0.1 * i / len(sc))
         fr = d / f"frames_{i}"
         if fr.exists() and any(fr.iterdir()):
             ff(["-stream_loop", "-1", "-framerate", "16", "-i", f"frames_{i}/%04d.png", "-t", f"{dur:.3f}",
@@ -813,7 +916,7 @@ def run_job(job):
                     break
                 time.sleep(2)
         if not (d / "plan.json").exists():
-            jupdate(job, step="Sahne istemleri yazılıyor (Qwen)", progress=0.02)
+            jupdate(job, step="Sahne istemleri yazılıyor (Qwen)", stage="istem", progress=0.02)
             plan = {"bible": "", "scenes": {}}
             try:
                 o = clean_json(llm_chat(job["plan_prompt"]))
@@ -840,6 +943,31 @@ def run_job(job):
                 time.sleep(2)
             else:
                 raise RuntimeError("ComfyUI çalışmıyor. Bilgisayarda bir kullanıcı oturum açmış olmalı.")
+        miss = preflight(job.get("video"))
+        if miss and agent_up():
+            jupdate(job, step="Eksik dosyalar kuruluyor (indirme sürebilir)", stage="kurulum")
+            try:
+                agent("/setup" + ("?video=1" if job.get("video") else ""), {}, timeout=10)
+            except Exception:
+                pass
+            time.sleep(5)
+            while True:
+                try:
+                    st = agent("/status", timeout=10)
+                except Exception:
+                    break
+                if not st.get("busy"):
+                    break
+                dl = [f"{k} %{int(100 * v['done'] / v['total'])}" for k, v in st.get("downloads", {}).items() if v.get("total") and v.get("status") != "tamam"]
+                jupdate(job, step="Kuruluyor: " + (", ".join(dl) or st.get("step", "")))
+                time.sleep(5)
+            for _ in range(60):
+                if up(COMFY + "/system_stats"):
+                    break
+                time.sleep(2)
+            miss = preflight(job.get("video"))
+        if miss:
+            raise RuntimeError("Eksik: " + "; ".join(miss) + ". Telefonda Bilgisayar > Eksikleri kur'a basıp bitince Yeniden dene.")
         n = len(job["scenes"])
         for i, s in enumerate(job["scenes"]):
             if job.get("cancel"):
@@ -848,11 +976,12 @@ def run_job(job):
             full = ". ".join(x for x in [plan.get("bible", "")[:450], s["prompt"], "Style: " + job.get("style", ""),
                                           job.get("composition", ""), "single frame, no text, no letters, no watermark"] if x)
             if not img.exists():
-                jupdate(job, step=f"Görsel {i + 1}/{n} (FLUX)", progress=0.08 + 0.6 * i / n)
+                jupdate(job, step=f"Görsel {i + 1}/{n} (FLUX)", stage="görsel", cur=i, total=n, progress=0.08 + 0.6 * i / n)
                 img.write_bytes(comfy_run(flux_wf(full, job["w"], job["h"], 1000 + i), "9")[0])
+                jupdate(job, last_image=i, cur=i + 1)
             fr = d / f"frames_{i}"
             if job.get("video") and not fr.exists():
-                jupdate(job, step=f"Sahne videosu {i + 1}/{n} (Wan)", progress=0.08 + 0.75 * i / n)
+                jupdate(job, step=f"Sahne videosu {i + 1}/{n} (Wan)", stage="video", cur=i, total=n, progress=0.08 + 0.75 * i / n)
                 try:
                     frames = comfy_run(wan_wf(full, job["w"] >= job["h"], 1000 + i), "10")
                     fr.mkdir()
@@ -897,7 +1026,7 @@ def jobs_list():
     for jf in JOBS.glob("*/job.json"):
         j = jload(jf, None)
         if j:
-            out.append({k: j.get(k) for k in ("id", "title", "status", "step", "progress", "error", "created", "updated", "size", "engine")})
+            out.append({k: j.get(k) for k in ("id", "title", "status", "step", "progress", "error", "created", "updated", "size", "engine", "stage", "cur", "total", "last_image")})
     return sorted(out, key=lambda x: -(x.get("created") or 0))
 
 

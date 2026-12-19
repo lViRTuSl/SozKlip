@@ -13,6 +13,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -75,44 +77,69 @@ fun JobsScreen(vm: AppViewModel) {
             }
         }
     }
-    sel?.let { j ->
-        val id = j.getString("id"); val st = j.optString("status")
-        var busy by remember(id) { mutableStateOf(false) }
-        var saved by remember(id) { mutableStateOf<Uri?>(null) }
-        fun act(a: String) = scope.launch { runCatching { vm.pc.jobAction(id, a) }.onFailure { vm.error = it.message }; sel = null }
-        AlertDialog(onDismissRequest = { sel = null },
-            title = { Text(j.optString("title").ifBlank { "Klip" }) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Durum: ${statusText(st)} · ${j.optString("step")}")
-                    if (j.optString("engine").let { it.isNotBlank() && it != "null" }) Text("Metin: ${j.optString("engine")}", fontSize = 12.sp)
-                    if (st == "done" && j.has("size")) Text("Boyut: %.1f MB".format(j.optLong("size") / 1e6), fontSize = 12.sp)
-                    if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    sel?.let { j -> JobDetail(vm, j.getString("id")) { sel = null } }
+}
+
+@Composable
+private fun JobDetail(vm: AppViewModel, id: String, close: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var j by remember { mutableStateOf<JSONObject?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf<Uri?>(null) }
+    androidx.activity.compose.BackHandler(onBack = close)
+    LaunchedEffect(id) { while (true) { runCatching { j = vm.pc.job(id) }; delay(2000) } }
+    fun act(a: String, back: Boolean = false) = scope.launch { runCatching { vm.pc.jobAction(id, a) }.onFailure { vm.error = it.message }; if (back) close() }
+    androidx.compose.ui.window.Dialog(onDismissRequest = close, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            val o = j
+            Column(Modifier.padding(18.dp).verticalScrollCompat(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(close) { Icon(Icons.Filled.ArrowBack, "Geri") }
+                    Text(o?.optString("title")?.ifBlank { "Klip" } ?: "Klip", fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.weight(1f))
+                    if (o != null) Text(statusText(o.optString("status")), color = if (o.optString("status") == "error") Accent2 else Accent)
+                }
+                if (o == null) { LinearProgressIndicator(Modifier.fillMaxWidth()); return@Column }
+                val st = o.optString("status"); val cur = o.optInt("cur", 0); val total = o.optInt("total", 0)
+                Text(o.optString("step"), fontSize = 16.sp)
+                if (st == "queued" || st == "running") LinearProgressIndicator(progress = { o.optDouble("progress", 0.0).toFloat() }, modifier = Modifier.fillMaxWidth())
+                if (total > 0 && st != "done") Text("$cur / $total hazır · ${total - cur} kaldı", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (o.has("last_image")) {
+                    coil.compose.AsyncImage("http://${vm.pc.host}:8765/jobs/$id/file?name=scene_${o.optInt("last_image")}.png&thumb=1", "Son görsel",
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).clip(RoundedCornerShape(16.dp)))
+                    Text("Son üretilen görsel (sahne ${o.optInt("last_image") + 1})", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                val err = o.optString("error").takeIf { it.isNotBlank() && it != "null" }
+                if (err != null) Card(colors = CardDefaults.cardColors(containerColor = Card)) { Text(err, Modifier.padding(12.dp), color = Accent2) }
+                if (o.optString("engine").let { it.isNotBlank() && it != "null" }) Text("İstemler: ${o.optString("engine")}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (st == "done") {
+                    if (saved == null) Button({
+                        busy = true
+                        scope.launch {
+                            try {
+                                val f = File(ctx.cacheDir, "pc_$id.mp4")
+                                vm.pc.downloadTo("/jobs/$id/file?name=final.mp4", f)
+                                saved = withContext(Dispatchers.IO) { Gallery.saveVideo(ctx, f, o.optString("title")).also { f.delete() } }
+                            } catch (e: Exception) { vm.error = e.message } finally { busy = false }
+                        }
+                    }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "İndiriliyor…" else "Telefona indir (%.0f MB)".format(o.optLong("size") / 1e6)) }
                     saved?.let { u ->
-                        Row {
-                            TextButton({ ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(u, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }) { Text("Aç") }
-                            TextButton({ ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Paylaş")) }) { Text("Paylaş") }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button({ ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(u, "video/mp4").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }) { Text("Aç") }
+                            OutlinedButton({ ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, u).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Paylaş")) }) { Text("Paylaş") }
                         }
                     }
-                    Row {
-                        if (st in listOf("queued", "running")) TextButton({ act("cancel") }) { Text("İptal et") }
-                        if (st in listOf("error", "cancelled")) TextButton({ act("retry") }) { Text("Yeniden dene") }
-                        if (st !in listOf("running")) TextButton({ act("delete") }) { Text("Sil") }
-                    }
                 }
-            },
-            confirmButton = {
-                if (st == "done" && saved == null) TextButton({
-                    busy = true
-                    scope.launch {
-                        try {
-                            val f = File(ctx.cacheDir, "pc_$id.mp4")
-                            vm.pc.downloadTo("/jobs/$id/file?name=final.mp4", f)
-                            saved = withContext(Dispatchers.IO) { Gallery.saveVideo(ctx, f, j.optString("title")).also { f.delete() } }
-                        } catch (e: Exception) { vm.error = e.message } finally { busy = false }
-                    }
-                }, enabled = !busy) { Text("Telefona indir") }
-            },
-            dismissButton = { TextButton({ sel = null }) { Text("Kapat") } })
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (st == "error" || st == "cancelled") Button({ act("retry") }) { Text("Yeniden dene") }
+                    if (st == "queued" || st == "running") OutlinedButton({ act("cancel") }) { Text("İptal et") }
+                    if (st != "running") OutlinedButton({ act("delete", back = true) }) { Text("Sil") }
+                }
+                if (st == "error") Text("Yeniden dene, hazır olan sahneleri baştan yapmaz; kaldığı yerden devam eder.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
 }
+
+@Composable
+private fun Modifier.verticalScrollCompat() = this.verticalScroll(androidx.compose.foundation.rememberScrollState())
