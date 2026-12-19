@@ -12,7 +12,7 @@ import ctypes, csv, io, json, os, secrets, shutil, socket, subprocess, sys, thre
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 PORT, UDP_PORT, AGENT_PORT = 8765, 8766, 8767
 COMFY, LMS = "http://127.0.0.1:8188", "http://127.0.0.1:1234"
 DATA = Path(os.environ.get("ProgramData", "C:/ProgramData")) / "SozKlip"
@@ -872,11 +872,13 @@ def render(job, d: Path):
         clips.append(out)
         if (d / out).exists():
             continue
+        final_out, out = out, f"tmp_{out}"
         jupdate(job, step=f"Kurgu: sahne {i + 1}/{len(sc)}", stage="kurgu", cur=i, total=len(sc), progress=0.85 + 0.1 * i / len(sc))
         fr = d / f"frames_{i}"
         if fr.exists() and any(fr.iterdir()):
             ff(["-stream_loop", "-1", "-framerate", "16", "-i", f"frames_{i}/%04d.png", "-t", f"{dur:.3f}",
                 "-vf", f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},fps={FPS},format=yuv420p"] + venc() + [out], str(d))
+            (d / out).replace(d / final_out)
         else:
             D = max(1, int(dur * FPS))
             z, x, y = (e.format(D=D) for e in MOTION.get(s.get("motion", "ZOOM_IN"), MOTION["ZOOM_IN"]))
@@ -884,6 +886,7 @@ def render(job, d: Path):
                 "-vf", f"scale={W*2}:{H*2}:force_original_aspect_ratio=increase,crop={W*2}:{H*2},"
                        f"zoompan=z='{z}':x='{x}':y='{y}':d={D}:s={W}x{H}:fps={FPS},format=yuv420p",
                 "-frames:v", str(D)] + venc() + [out], str(d))
+        (d / out).replace(d / final_out)
     jupdate(job, step="Kurgu: birleştirme, altyazı ve ses", progress=0.96)
     write_ass(job, d / "subs.ass")
     total = job["duration_ms"] / 1000
@@ -895,9 +898,11 @@ def render(job, d: Path):
         fl.append(f"{last}[{i}:v]xfade=transition=fade:duration={XF}:offset={max(0.01, off):.3f}[x{i}]")
         last = f"[x{i}]"
     fl.append(f"{last}subtitles=subs.ass,fade=t=out:st={max(0, total - 1.2):.3f}:d=1.2,format=yuv420p[v]")
-    (d / "graph.txt").write_text(";".join(fl), "utf-8")
-    ff(inputs + ["-i", "song.mp3", "-filter_complex_script", "graph.txt", "-map", "[v]", "-map", f"{len(clips)}:a",
-                 "-t", f"{total:.3f}", "-r", str(FPS)] + venc() + ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "final.mp4"], str(d))
+    (d / "graph.txt").write_text(";".join(fl), "utf-8")  # yalnız inceleme için
+    # filtre doğrudan argüman olarak: tüm ffmpeg sürümlerinde aynı (eski/yeni -filter_complex_script farkı yok)
+    ff(inputs + ["-i", "song.mp3", "-filter_complex", ";".join(fl), "-map", "[v]", "-map", f"{len(clips)}:a",
+                 "-t", f"{total:.3f}", "-r", str(FPS)] + venc() + ["-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "final_tmp.mp4"], str(d))
+    (d / "final_tmp.mp4").replace(d / "final.mp4")
 
 
 def run_job(job):
@@ -935,7 +940,9 @@ def run_job(job):
                 s["motion"] = p["motion"]
         jwrite(job)
         # 2) görseller (ComfyUI FLUX) + isteğe bağlı Wan
-        if not up(COMFY + "/system_stats"):
+        need_gpu = any(not (d / f"scene_{i}.png").exists() or (job.get("video") and not (d / f"frames_{i}").exists())
+                       for i in range(len(job["scenes"])))
+        if need_gpu and not up(COMFY + "/system_stats"):
             jupdate(job, step="ComfyUI bekleniyor", progress=0.05)
             for _ in range(90):
                 if up(COMFY + "/system_stats"):
@@ -943,7 +950,7 @@ def run_job(job):
                 time.sleep(2)
             else:
                 raise RuntimeError("ComfyUI çalışmıyor. Bilgisayarda bir kullanıcı oturum açmış olmalı.")
-        miss = preflight(job.get("video"))
+        miss = preflight(job.get("video")) if need_gpu else []
         if miss and agent_up():
             jupdate(job, step="Eksik dosyalar kuruluyor (indirme sürebilir)", stage="kurulum")
             try:
@@ -966,7 +973,7 @@ def run_job(job):
                     break
                 time.sleep(2)
             miss = preflight(job.get("video"))
-        if miss:
+        if miss and need_gpu:
             raise RuntimeError("Eksik: " + "; ".join(miss) + ". Telefonda Bilgisayar > Eksikleri kur'a basıp bitince Yeniden dene.")
         n = len(job["scenes"])
         for i, s in enumerate(job["scenes"]):
