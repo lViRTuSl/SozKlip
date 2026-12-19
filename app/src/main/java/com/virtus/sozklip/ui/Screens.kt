@@ -282,6 +282,7 @@ fun SettingsDialog(vm: AppViewModel, onClose: () -> Unit) {
     var cfA by remember { mutableStateOf(vm.prefs.cfAccount) }
     var cfT by remember { mutableStateOf(vm.prefs.cfToken) }
     var pk by remember { mutableStateOf(vm.prefs.pollKey) }
+    var loc by remember { mutableStateOf(vm.prefs.localImages) }
     AlertDialog(onDismissRequest = onClose, title = { Text("Ayarlar") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -299,6 +300,19 @@ fun SettingsDialog(vm: AppViewModel, onClose: () -> Unit) {
                 TextButton({ vm.checkNano() }) { Text("Nano'yu kontrol et / indir") }
                 OutlinedTextField(tm, { tm = it }, label = { Text("Metin modeli") }, singleLine = true)
                 OutlinedTextField(im, { im = it }, label = { Text("Görsel modeli (Nano Banana)") }, singleLine = true)
+                Text("Bu telefonda üret (internetsiz)", fontWeight = FontWeight.Bold)
+                Text("SD-Turbo modeli telefona bir kez indirilir; görseller tamamen cihazda üretilir (512 px, sahne başı ~20-60 sn).",
+                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(vm.localStatusText(), fontSize = 12.sp, color = Accent)
+                if (vm.localProgress >= 0f) LinearProgressIndicator(progress = { vm.localProgress }, modifier = Modifier.fillMaxWidth())
+                Row {
+                    TextButton({ vm.downloadModel() }) { Text(if (vm.localProgress >= 0f) "Durdur" else if (vm.localGen.ready) "Yeniden indir" else "Modeli indir") }
+                    if (vm.localGen.ready && vm.localProgress < 0f) TextButton({ vm.deleteModel(); loc = false }) { Text("Sil") }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Görselleri bu telefonda üret", Modifier.weight(1f))
+                    Switch(loc, { loc = it }, enabled = vm.localGen.ready)
+                }
                 Text("Ücretsiz görsel servisleri (sırayla denenir)", fontWeight = FontWeight.Bold)
                 Text("Cloudflare (önerilen): dash.cloudflare.com → ücretsiz hesap → AI → Workers AI → Use REST API. Günlük ücretsiz kota yüzlerce görsel.",
                     fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -311,6 +325,6 @@ fun SettingsDialog(vm: AppViewModel, onClose: () -> Unit) {
                     visualTransformation = PasswordVisualTransformation())
             }
         },
-        confirmButton = { TextButton({ vm.prefs.apiKey = key; vm.prefs.textModel = tm; vm.prefs.imageModel = im; vm.prefs.preferNano = nano; vm.prefs.cfAccount = cfA; vm.prefs.cfToken = cfT; vm.prefs.pollKey = pk; onClose() }) { Text("Kaydet") } },
+        confirmButton = { TextButton({ vm.prefs.apiKey = key; vm.prefs.textModel = tm; vm.prefs.imageModel = im; vm.prefs.preferNano = nano; vm.prefs.cfAccount = cfA; vm.prefs.cfToken = cfT; vm.prefs.pollKey = pk; vm.prefs.localImages = loc && vm.localGen.ready; onClose() }) { Text("Kaydet") } },
         dismissButton = { TextButton(onClose) { Text("Kapat") } })
 }

@@ -22,15 +22,21 @@ class ProviderDown(msg: String) : Exception(msg)
  * Görsel kaynakları sırasıyla: Gemini Nano Banana → Cloudflare Workers AI (FLUX) → Pollinations (yeni) → Pollinations (eski).
  * Ağ hatası (DNS vb.) olan kaynak o oturumda atlanır; hepsi düşerse hızlıca net hata verir, beklemez.
  */
-class ImageGen(private val http: OkHttpClient) {
+class ImageGen(private val http: OkHttpClient, private val localGen: LocalDiffusion) {
+    var useLocal = false
     var cfAccount = ""; var cfToken = ""; var pollKey = ""
     private val off = HashSet<String>()
+    var localErr: String? = null
     private val gate = Mutex()
     private var lastCall = 0L
 
     fun reset() = off.clear()
 
     suspend fun generate(prompt: String, w: Int, h: Int, seed: Int, out: File, cloud: GeminiCloud?, imageModel: String): String = gate.withLock {
+        if (useLocal && localGen.ready && "Telefon" !in off) {
+            try { localGen.save(localGen.generate(prompt.take(400), seed), out); return@withLock "Bu telefon" }
+            catch (t: Throwable) { off += "Telefon"; localErr = t.message ?: t.javaClass.simpleName }
+        }
         val providers = buildList<Pair<String, suspend () -> ByteArray>> {
             if (cloud != null) add("Nano Banana" to { cloud.image(imageModel, "Generate an image: $prompt") })
             if (cfAccount.isNotBlank() && cfToken.isNotBlank()) add("Cloudflare FLUX" to { cloudflare(prompt, seed) })

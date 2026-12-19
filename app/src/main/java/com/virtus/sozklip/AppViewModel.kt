@@ -29,7 +29,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx get() = getApplication<Application>()
     val prefs = Prefs(app)
     private val http = OkHttpClient.Builder().connectTimeout(30, TimeUnit.SECONDS).readTimeout(180, TimeUnit.SECONDS).build()
-    private val images = ImageGen(http)
+    val localGen = com.virtus.sozklip.ai.LocalDiffusion(app, http)
+    private val images = ImageGen(http, localGen)
+    var localStatus by mutableStateOf("")
+    var localProgress by mutableStateOf(-1f)
+    private var dlJob: Job? = null
     private val work = File(app.filesDir, "work").apply { mkdirs() }
 
     var screen by mutableStateOf(Screen.HOME)
@@ -139,7 +143,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun generateImages(ids: List<Int>): Unit = coroutineScope {
         val cl = cloud(); val sem = Semaphore(1); var done = 0
-        images.cfAccount = prefs.cfAccount; images.cfToken = prefs.cfToken; images.pollKey = prefs.pollKey
+        images.useLocal = prefs.localImages; images.cfAccount = prefs.cfAccount; images.cfToken = prefs.cfToken; images.pollKey = prefs.pollKey
         images.reset()
         var down: String? = null
         ids.map { id ->
@@ -244,6 +248,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         Intent.createChooser(Intent(Intent.ACTION_SEND).setType("video/mp4").putExtra(Intent.EXTRA_STREAM, it)
             .putExtra(Intent.EXTRA_TEXT, social ?: songTitle).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Paylaş")
     }
+
+    fun localStatusText(): String = when {
+        localProgress >= 0f -> localStatus
+        localGen.ready -> "Hazır (%.1f GB)".format(localGen.sizeOnDisk() / 1e9)
+        else -> "Yüklü değil (~2,5 GB indirilecek)"
+    }
+    fun downloadModel() {
+        if (dlJob?.isActive == true) { dlJob?.cancel(); localProgress = -1f; return }
+        dlJob = viewModelScope.launch {
+            localProgress = 0f; localStatus = "Başlıyor…"
+            try { localGen.download { s, p -> localStatus = "$s %${(p * 100).toInt()}"; localProgress = p }; localProgress = -1f }
+            catch (e: Exception) { localProgress = -1f; error = "Model indirilemedi: ${e.message}" }
+        }
+    }
+    fun deleteModel() { localGen.delete(); prefs.localImages = false; localStatus = "" }
 
     fun cancel() { job?.cancel(); busy = false; stage = "" }
 }

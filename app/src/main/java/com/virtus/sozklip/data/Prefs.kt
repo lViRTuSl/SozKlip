@@ -22,6 +22,9 @@ class Prefs(ctx: Context) {
     var pollKey: String
         get() = p.getString("pollKey", "") ?: ""
         set(v) = p.edit().putString("pollKey", v.trim()).apply()
+    var localImages: Boolean
+        get() = p.getBoolean("localImages", false)
+        set(v) = p.edit().putBoolean("localImages", v).apply()
     var preferNano: Boolean
         get() = p.getBoolean("preferNano", true)
         set(v) = p.edit().putBoolean("preferNano", v).apply()

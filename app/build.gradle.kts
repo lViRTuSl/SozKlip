@@ -11,8 +11,8 @@ android {
         applicationId = "com.virtus.sozklip"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.1.2"
+        versionCode = 4
+        versionName = "0.1.3"
     }
     buildTypes {
         release {
@@ -46,4 +46,5 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.google.mlkit:genai-prompt:1.0.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 }
