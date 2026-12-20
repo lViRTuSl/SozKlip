@@ -12,7 +12,7 @@ import ctypes, csv, io, json, os, re, secrets, shutil, socket, subprocess, sys, 
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-VERSION = "0.4.4"
+VERSION = "0.4.5"
 PORT, UDP_PORT, AGENT_PORT = 8765, 8766, 8767
 COMFY, LMS = "http://127.0.0.1:8188", "http://127.0.0.1:1234"
 COMFY_PORTS = (8188, 8000, 8001, 8189)  # portable: 8188, ComfyUI Desktop: 8000
@@ -20,6 +20,13 @@ UPDATE_REPOS = ("lViRTuSl/SozKlip-Sunucu", "lViRTuSl/SozKlip")  # herkese açık
 DATA = Path(os.environ.get("ProgramData", "C:/ProgramData")) / "SozKlip"
 EXE = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve()
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def own_env():
+    """Kendi exe'mizi başlatırken: yeni kopya kendi geçici klasörünü açsın (PyInstaller 'temporary directory' uyarısı çıkmasın)."""
+    e = {k: v for k, v in os.environ.items() if not k.startswith(("_PYI", "_MEIPASS"))}
+    e["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+    return e
 HF = "https://huggingface.co/"
 MODELS = [  # (klasör, dosya, adres, grup) - SözKlip'in kullandığı sabit liste
     ("unet", "flux1-schnell-Q4_K_S.gguf", HF + "city96/FLUX.1-schnell-gguf/resolve/main/flux1-schnell-Q4_K_S.gguf", "image"),
@@ -655,7 +662,7 @@ class Agent(Base):
             threading.Thread(target=lambda: (start_comfy(), start_lms()), daemon=True).start()
             return self.send_json({"ok": True})
         if p == "/restart":  # güncellemeden sonra yeni exe ile yeniden aç
-            subprocess.Popen([str(DATA / "SozKlipSunucu.exe"), "--desktop"], creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+            subprocess.Popen([str(DATA / "SozKlipSunucu.exe"), "--desktop"], creationflags=getattr(subprocess, "DETACHED_PROCESS", 0), env=own_env())
             threading.Timer(1, quit_desktop).start()
             return self.send_json({"ok": True})
         if p == "/screen":
@@ -1023,7 +1030,7 @@ def restart_server(exe):
     fl = NOWIN | getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     for extra in (0x01000000, 0):  # önce görev zamanlayıcı işinden kopararak dene
         try:
-            subprocess.Popen([str(exe), "--server"], creationflags=fl | extra, close_fds=True)
+            subprocess.Popen([str(exe), "--server"], creationflags=fl | extra, close_fds=True, env=own_env())
             log("yeni sunucu kopyası başlatıldı")
             break
         except Exception as e:
@@ -1086,6 +1093,7 @@ def run_server():
         jsave(DATA / "local.json", {"secret": secrets.token_urlsafe(24)})
     single_instance()
     log(f"sunucu başladı {VERSION} (pid {os.getpid()})")
+    jsave(DATA / "version.json", {"v": VERSION})
     try:
         ensure_firewall()
     except Exception as e:
@@ -1662,7 +1670,22 @@ def install():
     subprocess.run(["taskkill", "/F", "/FI", "IMAGENAME eq SozKlipSunucu.exe", "/FI", f"PID ne {os.getpid()}", "/FI", f"PID ne {os.getppid()}"],
                    capture_output=True, creationflags=NOWIN)
     time.sleep(1)
-    if EXE != target:
+    inst = jload(DATA / "version.json", {}).get("v", "0")
+    try:  # internette daha yenisi varsa onu kur
+        tag, url = latest_release()
+        if vtuple(tag) > max(vtuple(VERSION), vtuple(inst)):
+            new = DATA / "SozKlipSunucu.new.exe"
+            new.unlink(missing_ok=True)
+            if download(url, new) and new.stat().st_size > 5_000_000 and new.read_bytes()[:2] == b"MZ":
+                if target.exists():
+                    target.replace(DATA / "SozKlipSunucu.old.exe")
+                new.replace(target); inst = tag
+                log(f"kurulum: son sürüm {tag} indirildi")
+    except Exception as e:
+        log("kurulum: son sürüm denetlenemedi: " + str(e))
+    if vtuple(inst) > vtuple(VERSION) and target.exists():
+        log(f"kurulum: kurulu sürüm {inst} bu dosyadan ({VERSION}) yeni, korunuyor")
+    elif EXE != target:
         shutil.copy2(EXE, target)
     tasks = {
         "SozKlip Sunucu": (TASK_XML.format(trigger="<BootTrigger><Enabled>true</Enabled></BootTrigger>",
@@ -1688,18 +1711,18 @@ def install():
     ok = any(up(f"http://127.0.0.1:{PORT}/hello") or time.sleep(1) for _ in range(15))
     if not ok:
         log("görev başlamadı, sunucu doğrudan başlatılıyor")
-        subprocess.Popen([str(target), "--server"], creationflags=NOWIN | getattr(subprocess, "DETACHED_PROCESS", 0))
+        subprocess.Popen([str(target), "--server"], creationflags=NOWIN | getattr(subprocess, "DETACHED_PROCESS", 0), env=own_env())
         ok = any(up(f"http://127.0.0.1:{PORT}/hello") or time.sleep(1) for _ in range(15))
     time.sleep(3)
     try:
         agent("/ping", timeout=3)
     except Exception:
         log("masaüstü yardımcısı doğrudan başlatılıyor")
-        subprocess.Popen([str(target), "--desktop"], creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+        subprocess.Popen([str(target), "--desktop"], creationflags=getattr(subprocess, "DETACHED_PROCESS", 0), env=own_env())
     ip = lan_ip()
     log(f"kuruldu, çalışıyor={ok}, ip={ip}")
     if ok:
-        msgbox(f"SözKlip Sunucu {VERSION} kuruldu ve çalışıyor.\n\nBu bilgisayarın adresi: {ip}\n"
+        msgbox(f"SözKlip Sunucu {jload(DATA / 'version.json', {}).get('v', VERSION)} kuruldu ve çalışıyor.\n\nBu bilgisayarın adresi: {ip}\n"
                "Telefonda SözKlip > Bilgisayar > Bilgisayarı bul'a basın ya da bu adresi yazın.\n\n"
                f"Kayıt dosyası: {DATA / 'kayit.txt'}")
     else:
