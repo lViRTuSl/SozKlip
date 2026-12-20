@@ -12,7 +12,7 @@ import ctypes, csv, io, json, os, re, secrets, shutil, socket, subprocess, sys, 
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-VERSION = "0.4.2"
+VERSION = "0.4.3"
 PORT, UDP_PORT, AGENT_PORT = 8765, 8766, 8767
 COMFY, LMS = "http://127.0.0.1:8188", "http://127.0.0.1:1234"
 COMFY_PORTS = (8188, 8000, 8001, 8189)  # portable: 8188, ComfyUI Desktop: 8000
@@ -497,7 +497,9 @@ def ensure_gguf(cdir):
     z.unlink(missing_ok=True)
     (cdir / "custom_nodes" / "ComfyUI-GGUF-main").rename(node)
     py = emb_python(cdir)
-    pip = [py, "-s", "-m", "pip", "install", "gguf"]
+    req = node / "requirements.txt"
+    pip = [py, "-s", "-m", "pip", "install"] + (["-r", str(req)] if req.exists() else ["gguf"])
+    log(f"ComfyUI-GGUF kuruldu: {node} (python: {py})")
     if subprocess.run(pip, capture_output=True, timeout=900, creationflags=NOWIN).returncode:
         subprocess.run([py, "-m", "ensurepip", "--upgrade"], capture_output=True, timeout=600, creationflags=NOWIN)
         subprocess.run(pip, capture_output=True, timeout=900, creationflags=NOWIN)
@@ -574,7 +576,9 @@ def setup(video):
         if not comfy_up():
             dstate["step"] = "ComfyUI başlatılıyor (ekran kartı tespiti)"
             start_comfy()
-        prof = profile()[0]
+        prof, dev = profile()
+        video = video and (dev or {}).get("video", True)
+        log(f"kurulum: klasör={cdir} mod={prof} video={video}")
         new_node = ensure_gguf(cdir) if prof == "flux" else False
         for alts in need_models(cdir, video, prof):
             for sub, name, url, _ in alts:
@@ -584,18 +588,25 @@ def setup(video):
             else:
                 dstate["errors"].append("İndirilemedi: " + alts[0][1])
         if new_node and comfy_up():
+            dstate["step"] = "ComfyUI yeniden başlatılıyor (yeni düğüm)"
+            log("ComfyUI yeniden başlatılıyor")
             if comfy_proc:
-                comfy_proc.terminate(); comfy_proc = None; time.sleep(4)
+                comfy_proc.terminate(); comfy_proc = None
+            elif not (cdir / "main.py").exists():  # ComfyUI Desktop: uygulamayı kapatıp yeniden aç
+                subprocess.run(["taskkill", "/F", "/T", "/IM", "ComfyUI.exe"], capture_output=True, creationflags=NOWIN)
             else:
-                ok = False
                 for rp in ("/api/manager/reboot", "/manager/reboot", "/v2/manager/reboot"):
                     try:
-                        urllib.request.urlopen(COMFY + rp, timeout=10); ok = True; break
+                        urllib.request.urlopen(COMFY + rp, timeout=10); break
                     except Exception:
                         pass
-                time.sleep(15)
-                if not ok:
-                    dstate["errors"].append("Yeni düğüm kuruldu: ComfyUI'yi kapatıp yeniden açın.")
+            for _ in range(30):  # kapanmasını bekle
+                if not comfy_up():
+                    break
+                time.sleep(2)
+            time.sleep(3)
+            if not start_comfy():
+                dstate["errors"].append("Yeni düğüm kuruldu ama ComfyUI yeniden açılamadı: ComfyUI'yi kapatıp açın.")
         dstate["step"] = "Servisler başlatılıyor"
         start_comfy(); start_lms()
         dstate["step"] = "Hazır"
@@ -1475,7 +1486,7 @@ def run_job(job):
                 time.sleep(2)
             miss = preflight(video, prof)
         if miss and need_gpu:
-            raise RuntimeError("Eksik: " + "; ".join(miss) + ". Telefonda Bilgisayar > Eksikleri kur'a basıp bitince Yeniden dene.")
+            raise RuntimeError("Eksik: " + "; ".join(miss) + ". Telefonda Bilgisayar > Eksikleri kur'a bas, bitince bu işte Yeniden dene'ye bas.")
         n = len(job["scenes"])
         for i, s in enumerate(job["scenes"]):
             if job.get("cancel"):
@@ -1509,7 +1520,8 @@ def run_job(job):
         log("iş bitti " + job["id"])
     except Exception as e:
         log("iş hata " + job["id"] + ": " + str(e))
-        jupdate(job, status="cancelled" if job.get("cancel") else "error", error=str(e)[:500])
+        jupdate(job, status="cancelled" if job.get("cancel") else "error", error=str(e)[:3000],
+                step="İptal edildi" if job.get("cancel") else "Durdu")
 
 
 def job_worker():
