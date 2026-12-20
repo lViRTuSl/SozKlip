@@ -8,14 +8,15 @@ Modlar:
   --uninstall: kaldırır.
 Erişim: kullanıcı kararıyla kısıtlama yok; porta gelen her isteğe cevap verir. Tüm işler kayda geçer.
 """
-import ctypes, csv, io, json, os, secrets, shutil, socket, subprocess, sys, threading, time, urllib.parse, urllib.request, zipfile
+import ctypes, csv, io, json, os, re, secrets, shutil, socket, subprocess, sys, threading, time, urllib.parse, urllib.request, zipfile
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 PORT, UDP_PORT, AGENT_PORT = 8765, 8766, 8767
 COMFY, LMS = "http://127.0.0.1:8188", "http://127.0.0.1:1234"
-COMFY_PORTS = (8188, 8000, 8001)  # portable: 8188, ComfyUI Desktop: 8000
+COMFY_PORTS = (8188, 8000, 8001, 8189)  # portable: 8188, ComfyUI Desktop: 8000
+UPDATE_REPOS = ("lViRTuSl/SozKlip-Sunucu", "lViRTuSl/SozKlip")  # herkese açık sürüm adresi (ilk bulunan)
 DATA = Path(os.environ.get("ProgramData", "C:/ProgramData")) / "SozKlip"
 EXE = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve()
 NOWIN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -173,17 +174,72 @@ def find_comfy():
     v = _find_comfy(); _comfy_cache.update(t=time.time(), v=v); return v
 
 
-def comfy_up():
-    """ComfyUI'yi bilinen portlarda arar (portable 8188, Desktop 8000)."""
-    global COMFY
-    if up(COMFY + "/system_stats"):
-        return True
-    for port in COMFY_PORTS:
+_procs = {"t": 0, "v": []}
+
+
+def proc_lines():
+    """Çalışan ComfyUI / LM Studio süreçlerinin komut satırları (60 sn önbellek)."""
+    if time.time() - _procs["t"] > 60:
+        try:
+            out = subprocess.run(["powershell", "-NoProfile", "-Command",
+                                  "Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -match 'main.py|ComfyUI|LM Studio|lms' } | "
+                                  "ForEach-Object { $_.CommandLine }"], capture_output=True, text=True, timeout=40, creationflags=NOWIN).stdout
+            _procs["v"] = [x.strip() for x in out.splitlines() if x.strip()]
+        except Exception:
+            _procs["v"] = []
+        _procs["t"] = time.time()
+    return _procs["v"]
+
+
+def arg_of(line, name):
+    m = re.search(r"--" + name + r"[ =]+(\"([^\"]+)\"|(\S+))", line)
+    return (m.group(2) or m.group(3)) if m else None
+
+
+def user_dirs():
+    try:
+        return [u for u in Path("C:/Users").iterdir() if u.is_dir() and u.name.lower() not in ("public", "default", "default user", "all users")]
+    except OSError:
+        return [Path.home()]
+
+
+def _probe(cur, ports, path):
+    if up(cur + path):
+        return cur
+    for port in ports:
         u = f"http://127.0.0.1:{port}"
-        if u != COMFY and up(u + "/system_stats"):
-            COMFY = u
-            return True
-    return False
+        if u != cur and up(u + path, 1):
+            return u
+    return None
+
+
+def comfy_up():
+    """ComfyUI'yi bilinen portlarda, bulunamazsa çalışan sürecin --port değerinde arar."""
+    global COMFY
+    u = _probe(COMFY, COMFY_PORTS, "/system_stats")
+    if not u:
+        extra = [int(x) for x in (arg_of(l, "port") for l in proc_lines() if "main.py" in l or "omfy" in l) if x and x.isdigit()]
+        u = _probe(COMFY, extra, "/system_stats") if extra else None
+    if u and u != COMFY:
+        COMFY = u; log("ComfyUI bulundu: " + u)
+    return bool(u)
+
+
+def lms_ports():
+    ps = [1234, 1235]
+    for ud in user_dirs():
+        c = jload(ud / ".lmstudio" / ".internal" / "http-server-config.json", {})
+        if str(c.get("port", "")).isdigit():
+            ps.insert(0, int(c["port"]))
+    return ps
+
+
+def lms_up():
+    global LMS
+    u = _probe(LMS, lms_ports(), "/v1/models")
+    if u and u != LMS:
+        LMS = u; log("LM Studio bulundu: " + u)
+    return bool(u)
 
 
 def desktop_base():
@@ -193,21 +249,42 @@ def desktop_base():
         cands += list(Path("C:/Users").glob("*/AppData/Roaming/ComfyUI/config.json"))
     except OSError:
         pass
-    for c in cands:
-        b = jload(c, {}).get("basePath")
-        if b and (Path(b) / "models").exists():
-            return Path(b)
+    bases = [jload(c, {}).get("basePath") for c in cands]
+    for c in cands:  # extra_models_config.yaml içindeki base_path
+        y = c.with_name("extra_models_config.yaml")
+        if y.exists():
+            bases += re.findall(r"base_path:\s*['\"]?([^'\"\r\n]+)", y.read_text("utf-8", "replace"))
+    bases += [arg_of(l, "base-directory") for l in proc_lines()]
+    bases += [str(ud / "Documents" / "ComfyUI") for ud in user_dirs()]
+    for b in bases:
+        if b and ((Path(b.strip()) / "models").exists() or (Path(b.strip()) / "custom_nodes").exists()):
+            return Path(b.strip())
+    return None
+
+
+def find_exe(names, globs):
+    """Programı yaygın kurulum yerlerinde arar."""
+    roots = [Path(os.environ[k]) for k in ("LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)") if os.environ.get(k)]
+    roots += [ud / "AppData" / "Local" for ud in user_dirs()]
+    for r in roots:
+        for n in names:
+            if (r / n).exists():
+                return r / n
+        for g in globs:
+            try:
+                for p in r.glob(g):
+                    return p
+            except OSError:
+                pass
     return None
 
 
 def desktop_exe():
-    la = os.environ.get("LOCALAPPDATA")
-    if not la:
-        return None
-    for p in [Path(la) / "Programs" / "@comfyorgcomfyui-electron" / "ComfyUI.exe"] + list(Path(la).glob("Programs/*omfy*/ComfyUI.exe")):
-        if p.exists():
-            return p
-    return None
+    return find_exe(["Programs/@comfyorgcomfyui-electron/ComfyUI.exe", "ComfyUI/ComfyUI.exe"], ["Programs/*omfy*/ComfyUI.exe"])
+
+
+def lms_app():
+    return find_exe(["Programs/LM Studio/LM Studio.exe", "Programs/lm-studio/LM Studio.exe", "LM Studio/LM Studio.exe"], ["Programs/*M*Studio*/LM Studio.exe"])
 
 
 def _find_comfy():
@@ -216,6 +293,7 @@ def _find_comfy():
         return Path(p)
     b = desktop_base()
     if b:
+        log("ComfyUI Desktop klasörü: " + str(b))
         return b
     home = Path.home()
     roots = [home, home / "Desktop", home / "Downloads", home / "Documents", home / "OneDrive" / "Desktop"] + [Path(f"{d}:/") for d in "CDEF"]
@@ -273,21 +351,33 @@ def lms_exe():
     w = shutil.which("lms")
     if w:
         return w
-    for p in [Path.home() / ".lmstudio" / "bin" / "lms.exe", Path.home() / ".cache" / "lm-studio" / "bin" / "lms.exe"]:
-        if p.exists():
-            return str(p)
+    for h in [Path.home()] + user_dirs():
+        for p in (h / ".lmstudio" / "bin" / "lms.exe", h / ".cache" / "lm-studio" / "bin" / "lms.exe"):
+            if p.exists():
+                return str(p)
     return None
 
 
 def start_lms():
-    if up(LMS + "/v1/models"):
+    if lms_up():
         return True
-    exe = lms_exe()
-    if not exe:
-        dstate["errors"].append("LM Studio bulunamadı; LM Studio'da Developer > Start Server'a basın.")
-        return False
-    subprocess.run([exe, "server", "start"], capture_output=True, timeout=90, creationflags=NOWIN)
-    return up(LMS + "/v1/models")
+    exe, app = lms_exe(), lms_app()
+    log(f"LM Studio başlatılıyor: lms={exe} uygulama={app}")
+    if exe:
+        subprocess.run([exe, "server", "start"], capture_output=True, timeout=90, creationflags=NOWIN)
+        if lms_up():
+            return True
+    if app:
+        subprocess.Popen([str(app)])
+        for _ in range(45):
+            time.sleep(2)
+            if exe and _ % 5 == 4:
+                subprocess.run([exe, "server", "start"], capture_output=True, timeout=90, creationflags=NOWIN)
+            if lms_up():
+                return True
+    dstate["errors"].append("LM Studio sunucusu açılamadı: LM Studio'da Developer > Start Server'a basın." if app or exe
+                            else "LM Studio bulunamadı (lmstudio.ai'den kurun).")
+    return False
 
 
 def hf_sha(url):
@@ -483,7 +573,7 @@ def sozklip_status():
                       "kind": "portable" if cdir and (cdir / "main.py").exists() else "desktop" if cdir else None,
                       "gguf_node": bool(cdir and (cdir / "custom_nodes" / "ComfyUI-GGUF").exists())},
             "gpu": gpu_names(), "device": dev, "profile": prof,
-            "lmstudio": {"running": up(LMS + "/v1/models"), "cli": bool(lms_exe())},
+            "lmstudio": {"running": lms_up(), "cli": bool(lms_exe()), "app": str(lms_app() or ""), "url": LMS},
             "missing_image": [m[1] for m in missing(cdir, False, prof)],
             "missing_video": [m[1] for m in missing(cdir, True, prof) if m[3] == "video"],
             "busy": dstate["busy"], "step": dstate["step"], "downloads": dstate["downloads"], "errors": dstate["errors"][-5:],
@@ -514,6 +604,10 @@ class Agent(Base):
         if p == "/start":
             threading.Thread(target=lambda: (start_comfy(), start_lms()), daemon=True).start()
             return self.send_json({"ok": True})
+        if p == "/restart":  # güncellemeden sonra yeni exe ile yeniden aç
+            subprocess.Popen([str(DATA / "SozKlipSunucu.exe"), "--desktop"], creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
+            threading.Timer(1, quit_desktop).start()
+            return self.send_json({"ok": True})
         if p == "/screen":
             return self.send(screenshot_png(), ct="image/png")
         if p == "/cmd":
@@ -536,14 +630,83 @@ class Agent(Base):
         self.send_json({"error": "bilinmeyen"}, 404)
 
 
+_tray = {"icon": None}
+
+
+def quit_desktop():
+    try:
+        if _tray["icon"]:
+            _tray["icon"].stop()
+    except Exception:
+        pass
+    os._exit(0)
+
+
+def tray():
+    """Saatin yanında SözKlip simgesi (menüden durum, başlatma, güncelleme)."""
+    try:
+        import pystray
+        from PIL import Image, ImageDraw
+    except Exception as e:
+        log("tepsi simgesi yok: " + str(e)); return
+    img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(img)
+    dr.ellipse((2, 2, 62, 62), fill=(124, 77, 255)); dr.polygon([(25, 17), (25, 47), (49, 32)], fill=(255, 255, 255))
+
+    def bg(f):
+        return lambda *_: threading.Thread(target=f, daemon=True).start()
+
+    def update():
+        try:
+            r = http_json(f"http://127.0.0.1:{PORT}/update", {}, timeout=300)
+            msgbox(r.get("msg", "?"))
+        except Exception as e:
+            msgbox("Güncelleme denetlenemedi: " + str(e))
+
+    def info():
+        st = sozklip_status()
+        c, l = st["comfy"], st["lmstudio"]
+        msgbox(f"SözKlip Sunucu {VERSION}\nAdres: {lan_ip()}\n\n"
+               f"ComfyUI: {'çalışıyor ' + str(c.get('url')) if c['running'] else 'kapalı'}\nKlasör: {c.get('dir') or 'bulunamadı'}\n"
+               f"LM Studio: {'çalışıyor ' + str(l.get('url')) if l['running'] else 'kapalı'} (lms: {'var' if l['cli'] else 'yok'})\n"
+               f"Ekran kartı: {', '.join(st['gpu']) or '?'}\nMod: {'FLUX' if st['profile'] == 'flux' else 'SDXL Turbo'}")
+
+    menu = pystray.Menu(
+        pystray.MenuItem(f"SözKlip Sunucu {VERSION} · {lan_ip()}", None, enabled=False),
+        pystray.MenuItem("Durum", bg(info), default=True),
+        pystray.MenuItem("ComfyUI ve LM Studio'yu başlat", bg(lambda: (start_comfy(), start_lms()))),
+        pystray.MenuItem("Güncelleştirmeleri denetle", bg(update)),
+        pystray.MenuItem("Kayıt dosyasını aç", lambda *_: os.startfile(str(DATA / "kayit.txt"))),
+        pystray.MenuItem("Simgeyi gizle", lambda icon, _: icon.stop()),
+    )
+    _tray["icon"] = pystray.Icon("SozKlip", img, f"SözKlip Sunucu {VERSION}", menu)
+    _tray["icon"].run()
+
+
 def run_desktop():
     log("masaüstü yardımcısı başladı: " + os.environ.get("USERNAME", ""))
-    threading.Thread(target=lambda: (time.sleep(20), start_comfy() if dcfg().get("autostart", True) and missing(find_comfy(), False) == [] else None), daemon=True).start()
-    while True:
-        try:
-            Srv(("127.0.0.1", AGENT_PORT), Agent).serve_forever()
-        except Exception as e:
-            log("yardımcı hata: " + str(e)); time.sleep(5)
+
+    def found():  # bulunan programları kayda yaz
+        log(f"bulunanlar: ComfyUI klasörü={find_comfy()} çalışıyor={comfy_up()} ({COMFY}) Desktop exe={desktop_exe()} | "
+            f"LM Studio lms={lms_exe()} uygulama={lms_app()} çalışıyor={lms_up()} ({LMS}) | ekran kartı={gpu_names()}")
+        time.sleep(15)
+        if dcfg().get("autostart", True) and missing(find_comfy(), False) == []:
+            start_comfy()
+        start_lms()
+
+    threading.Thread(target=found, daemon=True).start()
+
+    def serve():
+        while True:
+            try:
+                Srv(("127.0.0.1", AGENT_PORT), Agent).serve_forever()
+            except Exception as e:
+                log("yardımcı hata: " + str(e)); time.sleep(5)
+
+    threading.Thread(target=serve, daemon=True).start()
+    tray()
+    while True:  # simge gizlense de yardımcı çalışmaya devam eder
+        time.sleep(3600)
 
 
 # ================================================================ SUNUCU (SYSTEM)
@@ -627,7 +790,23 @@ class Server(Base):
             comfy_up()
             return self.proxy(COMFY, self.path[6:])
         if p.startswith("/llm/"):
+            lms_up()
             return self.proxy(LMS, self.path[4:])
+        if p == "/update":
+            if self.command == "POST":
+                try:
+                    tag = upd["latest"] = latest_release()[0]
+                except Exception as e:
+                    return self.send_json({"msg": f"Güncelleme adresine ulaşılamadı: {e}"[:250]})
+                if vtuple(tag) <= vtuple(VERSION) and self.q().get("force") != "1":
+                    return self.send_json({"msg": f"Güncel ({VERSION})."})
+                threading.Thread(target=do_update, kwargs={"force": True}, daemon=True).start()
+                return self.send_json({"msg": f"{tag} indiriliyor; sunucu bitince kendini yeniden başlatır (1-2 dakika)."})
+            try:
+                upd["latest"] = latest_release()[0]
+            except Exception as e:
+                upd["error"] = str(e)[:200]
+            return self.send_json({"current": VERSION, **upd})
         if p == "/llm_models":
             try:
                 ms = llm_models()
@@ -635,8 +814,14 @@ class Server(Base):
             except Exception as e:
                 return self.send_json({"models": [], "auto": None, "error": str(e)})
         if p == "/sozklip/status":
-            st = agent("/status") if agent_up() else {"error": "oturum açık değil"}
-            st["desktop"] = "error" not in st
+            if agent_up():
+                st = agent("/status"); st["desktop"] = True
+            else:
+                prof, dev = profile()
+                st = {"desktop": False, "comfy": {"running": comfy_up(), "url": COMFY}, "lmstudio": {"running": lms_up(), "url": LMS},
+                      "gpu": gpu_names(), "device": dev, "profile": prof,
+                      "errors": ["Masaüstü yardımcısı kapalı: bilgisayarda oturum açın ya da SozKlipSunucu.exe'yi bir kez çalıştırın."]}
+            st["version"] = VERSION; st["update"] = upd
             st["encoder"] = _enc_cache.get("name") or ("NVIDIA NVENC" if any("nvidia" in g.lower() for g in gpu_names()) else "test edilecek")
             return self.send_json(st)
         if p in ("/sozklip/setup", "/sozklip/start"):
@@ -717,6 +902,79 @@ def udp_responder():
             log("udp hata: " + str(e)); time.sleep(5)
 
 
+upd = {"latest": None, "state": ""}
+
+
+def vtuple(v):
+    return tuple(int(x) for x in re.findall(r"\d+", v or "0")[:3])
+
+
+def latest_release():
+    err = None
+    for repo in UPDATE_REPOS:
+        try:
+            r = http_json(f"https://api.github.com/repos/{repo}/releases/latest", timeout=20,
+                          headers={"Accept": "application/vnd.github+json", "User-Agent": "SozKlip"})
+            url = next(a["browser_download_url"] for a in r.get("assets", []) if a["name"] == "SozKlipSunucu.exe")
+            return r["tag_name"].lstrip("v"), url
+        except Exception as e:
+            err = e
+    raise RuntimeError(f"güncelleme adresine ulaşılamadı ({err})")
+
+
+def do_update(force=False):
+    try:
+        if upd["state"] == "iniyor":
+            return "Zaten güncelleniyor."
+        tag, url = latest_release(); upd["latest"] = tag
+        if vtuple(tag) <= vtuple(VERSION) and not force:
+            return f"Güncel ({VERSION})."
+        target = DATA / "SozKlipSunucu.exe"
+        if not getattr(sys, "frozen", False) or not target.exists():
+            return "Güncelleme yalnız kurulu exe'de çalışır."
+        upd["state"] = "iniyor"
+        new = DATA / "SozKlipSunucu.new.exe"
+        new.unlink(missing_ok=True)
+        if not download(url, new) or new.stat().st_size < 5_000_000 or new.read_bytes()[:2] != b"MZ":
+            upd["state"] = "hata"; return "İndirme başarısız."
+        old = DATA / "SozKlipSunucu.old.exe"
+        try:
+            old.unlink(missing_ok=True)
+        except OSError:
+            pass
+        target.replace(old)  # çalışan exe'nin adı değiştirilebilir
+        new.replace(target)
+        log(f"güncellendi {VERSION} -> {tag}, yeniden başlıyor")
+        upd["state"] = "yeniden başlıyor"
+        try:
+            agent("/restart", {}, timeout=5)
+        except Exception:
+            pass
+        try:
+            subprocess.Popen(["cmd", "/c", 'ping -n 4 127.0.0.1 >nul & schtasks /Run /TN "SozKlip Sunucu"'],
+                             creationflags=NOWIN | 0x01000000 | getattr(subprocess, "DETACHED_PROCESS", 0))
+        except Exception:
+            pass
+        threading.Timer(2, lambda: os._exit(1)).start()  # 1: görev zamanlayıcı da yeniden başlatır
+        return f"{tag} indirildi, sunucu yeniden başlıyor (1 dakika içinde)."
+    except Exception as e:
+        upd["state"] = "hata"; return "Güncelleme hatası: " + str(e)[:200]
+
+
+def auto_update():
+    time.sleep(120)
+    while True:
+        try:
+            if jload(DATA / "config.json", {}).get("auto_update", True) and \
+                    not any(j.get("status") in ("running", "queued") for j in jobs_list()):
+                tag, _ = latest_release(); upd["latest"] = tag
+                if vtuple(tag) > vtuple(VERSION):
+                    log("otomatik güncelleme: " + do_update())
+        except Exception as e:
+            upd["error"] = str(e)[:200]
+        time.sleep(6 * 3600)
+
+
 def run_server():
     DATA.mkdir(parents=True, exist_ok=True)
     if not (DATA / "local.json").exists():
@@ -726,6 +984,11 @@ def run_server():
     threading.Thread(target=agent_watch, daemon=True).start()
     threading.Thread(target=job_worker, daemon=True).start()
     threading.Thread(target=lambda: (time.sleep(30), ensure_ffmpeg()), daemon=True).start()
+    threading.Thread(target=auto_update, daemon=True).start()
+    try:
+        (DATA / "SozKlipSunucu.old.exe").unlink(missing_ok=True)
+    except OSError:
+        pass
     while True:
         srv = None
         try:
@@ -1099,15 +1362,15 @@ def run_job(job):
     d = jpath(job["id"])
     try:
         jupdate(job, status="running", error=None)
-        if agent_up() and not (comfy_up() and up(LMS + "/v1/models")):
+        if agent_up() and not (comfy_up() and lms_up()):
             try:
                 agent("/start", {}, timeout=10)
             except Exception:
                 pass
         # 1) istemler (Qwen / LM Studio)
-        if not up(LMS + "/v1/models") and not (d / "plan.json").exists():
+        if not lms_up() and not (d / "plan.json").exists():
             for _ in range(30):
-                if up(LMS + "/v1/models"):
+                if lms_up():
                     break
                 time.sleep(2)
         if not (d / "plan.json").exists():
@@ -1316,6 +1579,12 @@ def install():
         log("görev başlamadı, sunucu doğrudan başlatılıyor")
         subprocess.Popen([str(target), "--server"], creationflags=NOWIN | getattr(subprocess, "DETACHED_PROCESS", 0))
         ok = any(up(f"http://127.0.0.1:{PORT}/hello") or time.sleep(1) for _ in range(15))
+    time.sleep(3)
+    try:
+        agent("/ping", timeout=3)
+    except Exception:
+        log("masaüstü yardımcısı doğrudan başlatılıyor")
+        subprocess.Popen([str(target), "--desktop"], creationflags=getattr(subprocess, "DETACHED_PROCESS", 0))
     ip = lan_ip()
     log(f"kuruldu, çalışıyor={ok}, ip={ip}")
     if ok:

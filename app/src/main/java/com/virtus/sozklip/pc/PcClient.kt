@@ -117,6 +117,7 @@ class PcClient(base: OkHttpClient) {
     suspend fun status() = JSONObject(get("/sozklip/status"))
     suspend fun setup(video: Boolean) = post("/sozklip/setup" + if (video) "?video=1" else "")
     suspend fun startServices() = post("/sozklip/start")
+    suspend fun updateServer(): String = JSONObject(post("/update")).optString("msg")
     suspend fun cmd(c: String, asSystem: Boolean = false) =
         JSONObject(post("/cmd", JSONObject().put("cmd", c).put("timeout", 300).put("as", if (asSystem) "system" else "user")))
     suspend fun procs() = JSONArray(get("/proc"))

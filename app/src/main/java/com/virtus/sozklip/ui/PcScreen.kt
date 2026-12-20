@@ -98,7 +98,8 @@ private fun PcStatus(vm: AppViewModel) {
         if (s != null) {
             val c = s.optJSONObject("comfy"); val l = s.optJSONObject("lmstudio")
             Text("ComfyUI: " + (if (c?.optBoolean("running") == true) "çalışıyor" else "kapalı") + (c?.optString("dir")?.let { if (it != "null") "  ($it)" else "" } ?: ""), fontSize = 13.sp)
-            Text("LM Studio: " + if (l?.optBoolean("running") == true) "çalışıyor" else "kapalı", fontSize = 13.sp)
+            Text("LM Studio: " + (if (l?.optBoolean("running") == true) "çalışıyor" else "kapalı") +
+                (l?.optString("app")?.takeIf { it.isNotBlank() && it != "null" }?.let { "" } ?: if (l?.optBoolean("cli") == true) "" else if (l?.has("cli") == true) " (bulunamadı)" else ""), fontSize = 13.sp)
             val g = s.optJSONArray("gpu"); val dev = s.optJSONObject("device")
             val gname = dev?.optString("name")?.takeIf { it.isNotBlank() } ?: (if ((g?.length() ?: 0) > 0) g!!.getString(0) else "bilinmiyor")
             val vram = dev?.optLong("vram") ?: 0L
@@ -126,6 +127,14 @@ private fun PcStatus(vm: AppViewModel) {
             OutlinedButton({ run { vm.pc.setup(true) } }) { Text("+ Video modelleri") }
         }
         OutlinedButton({ run { vm.pc.startServices() } }) { Text("ComfyUI ve LM Studio'yu başlat") }
+        var upMsg by remember { mutableStateOf("") }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val u = st?.optJSONObject("update")
+            Text("Sunucu " + (st?.optString("version")?.takeIf { it.isNotBlank() } ?: "?") +
+                (u?.optString("latest")?.takeIf { it.isNotBlank() && it != "null" }?.let { " · son sürüm $it" } ?: ""), fontSize = 13.sp, modifier = Modifier.weight(1f))
+            OutlinedButton({ upMsg = "Denetleniyor…"; run { upMsg = vm.pc.updateServer() } }) { Text("Sunucuyu güncelle") }
+        }
+        if (upMsg.isNotBlank()) Text(upMsg, fontSize = 12.sp, color = Accent)
         LlmPicker(vm)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Klip üretiminde bilgisayarı kullan", Modifier.weight(1f)); Switch(usePc, { usePc = it; vm.prefs.usePc = it })
