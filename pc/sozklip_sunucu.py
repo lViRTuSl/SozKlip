@@ -12,7 +12,7 @@ import ctypes, csv, io, json, os, re, secrets, shutil, socket, subprocess, sys, 
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-VERSION = "0.4.3"
+VERSION = "0.4.4"
 PORT, UDP_PORT, AGENT_PORT = 8765, 8766, 8767
 COMFY, LMS = "http://127.0.0.1:8188", "http://127.0.0.1:1234"
 COMFY_PORTS = (8188, 8000, 8001, 8189)  # portable: 8188, ComfyUI Desktop: 8000
@@ -746,6 +746,18 @@ def run_desktop():
 
     threading.Thread(target=found, daemon=True).start()
 
+    def watchdog():  # sunucu kapalı kalırsa görevini yeniden başlat
+        down = 0
+        while True:
+            time.sleep(60)
+            down = 0 if up(f"http://127.0.0.1:{PORT}/hello", 5) else down + 1
+            if down >= 2:
+                r = subprocess.run(["schtasks", "/Run", "/TN", "SozKlip Sunucu"], capture_output=True, creationflags=NOWIN)
+                log(f"sunucu yanıt vermiyor, görev yeniden başlatıldı: {r.returncode}")
+                down = 0
+
+    threading.Thread(target=watchdog, daemon=True).start()
+
     def serve():
         while True:
             try:
@@ -1000,15 +1012,58 @@ def do_update(force=False):
             agent("/restart", {}, timeout=5)
         except Exception:
             pass
-        try:
-            subprocess.Popen(["cmd", "/c", 'ping -n 4 127.0.0.1 >nul & schtasks /Run /TN "SozKlip Sunucu"'],
-                             creationflags=NOWIN | 0x01000000 | getattr(subprocess, "DETACHED_PROCESS", 0))
-        except Exception:
-            pass
-        threading.Timer(2, lambda: os._exit(1)).start()  # 1: görev zamanlayıcı da yeniden başlatır
-        return f"{tag} indirildi, sunucu yeniden başlıyor (1 dakika içinde)."
+        restart_server(target)
+        return f"{tag} indirildi, sunucu yeniden başlıyor (yarım dakika içinde)."
     except Exception as e:
         upd["state"] = "hata"; return "Güncelleme hatası: " + str(e)[:200]
+
+
+def restart_server(exe):
+    """Yeni kopyayı doğrudan başlatır, sonra bu kopya kapanır (yeni kopya kilit boşalınca devralır)."""
+    fl = NOWIN | getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    for extra in (0x01000000, 0):  # önce görev zamanlayıcı işinden kopararak dene
+        try:
+            subprocess.Popen([str(exe), "--server"], creationflags=fl | extra, close_fds=True)
+            log("yeni sunucu kopyası başlatıldı")
+            break
+        except Exception as e:
+            log("yeni kopya başlatılamadı: " + str(e))
+    threading.Timer(2, lambda: os._exit(0)).start()
+
+
+_mutex = {}
+
+
+def single_instance():
+    """Aynı anda tek sunucu (iki iş kuyruğu çalışmasın); önceki kapanana kadar bekler."""
+    try:
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateMutexW.restype = ctypes.c_void_p
+        k.CreateMutexW.argtypes = (ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p)
+        k.CloseHandle.argtypes = (ctypes.c_void_p,)
+    except Exception:
+        return
+    waited = False
+    while True:
+        h = k.CreateMutexW(None, 0, "Global\\SozKlipSunucu")
+        if h and ctypes.get_last_error() != 183:
+            _mutex["h"] = h  # süreç bitene kadar açık kalır
+            return
+        if h:
+            k.CloseHandle(h)
+        if not waited:
+            log("başka sunucu kopyası çalışıyor, kapanması bekleniyor"); waited = True
+        time.sleep(3)
+
+
+def ensure_firewall():
+    """8765/TCP ve 8766/UDP kuralları yoksa ekler (port bazlı, exe değişse de geçerli)."""
+    for proto, port in (("TCP", PORT), ("UDP", UDP_PORT)):
+        name = f"name=SozKlip {proto}"
+        if subprocess.run(["netsh", "advfirewall", "firewall", "show", "rule", name], capture_output=True, creationflags=NOWIN).returncode:
+            r = subprocess.run(["netsh", "advfirewall", "firewall", "add", "rule", name, "dir=in", "action=allow",
+                                f"protocol={proto}", f"localport={port}", "profile=any"], capture_output=True, creationflags=NOWIN)
+            log(f"güvenlik duvarı kuralı eklendi {proto} {port}: {r.returncode}")
 
 
 def auto_update():
@@ -1029,7 +1084,12 @@ def run_server():
     DATA.mkdir(parents=True, exist_ok=True)
     if not (DATA / "local.json").exists():
         jsave(DATA / "local.json", {"secret": secrets.token_urlsafe(24)})
-    log(f"sunucu başladı {VERSION}")
+    single_instance()
+    log(f"sunucu başladı {VERSION} (pid {os.getpid()})")
+    try:
+        ensure_firewall()
+    except Exception as e:
+        log("güvenlik duvarı denetlenemedi: " + str(e))
     threading.Thread(target=udp_responder, daemon=True).start()
     threading.Thread(target=agent_watch, daemon=True).start()
     threading.Thread(target=job_worker, daemon=True).start()
