@@ -112,7 +112,7 @@ private fun JobDetail(vm: AppViewModel, id: String, close: () -> Unit) {
                 val err = o.optString("error").takeIf { it.isNotBlank() && it != "null" }
                 if (err != null) Card(colors = CardDefaults.cardColors(containerColor = Card)) { Text(err, Modifier.padding(12.dp), color = Accent2) }
                 if (o.optString("engine").let { it.isNotBlank() && it != "null" }) Text("İstemler: ${o.optString("engine")}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (o.optString("device").let { it.isNotBlank() && it != "null" }) Text("Ekran kartı: ${o.optString("device")} · ${if (o.optString("profile") == "flux") "FLUX" else "SDXL Turbo"}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (o.optString("device").let { it.isNotBlank() && it != "null" }) Text("Cihaz: ${o.optString("device")} · ${if (o.optString("profile") == "flux") "FLUX" else "SDXL Turbo"}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (o.optString("note").let { it.isNotBlank() && it != "null" }) Text(o.optString("note"), fontSize = 12.sp, color = Accent)
                 if (st == "done") {
                     if (saved == null) Button({

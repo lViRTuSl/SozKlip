@@ -103,7 +103,9 @@ private fun PcStatus(vm: AppViewModel) {
             val g = s.optJSONArray("gpu"); val dev = s.optJSONObject("device")
             val gname = dev?.optString("name")?.takeIf { it.isNotBlank() } ?: (if ((g?.length() ?: 0) > 0) g!!.getString(0) else "bilinmiyor")
             val vram = dev?.optLong("vram") ?: 0L
-            Text("Ekran kartı: $gname" + (if (vram > 0) " (${vram / 1_000_000_000} GB)" else ""), fontSize = 13.sp)
+            Text("Ekran kartı: $gname" + (if (vram > 0) " (${vram / 1_000_000_000} GB)" else "") +
+                (dev?.optString("engine")?.takeIf { it.isNotBlank() && it != "null" }?.let { " · Motor: $it" } ?: ""), fontSize = 13.sp)
+            s.optString("tip").takeIf { it.isNotBlank() && it != "null" }?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             Text("Görsel modu: " + (if (s.optString("profile") == "flux") "FLUX (güçlü kart)" else "SDXL Turbo (hafif; sahne videosu kapalı)") +
                 " · Kodlayıcı: " + s.optString("encoder", "-"), fontSize = 13.sp)
             val mi = s.optJSONArray("missing_image"); val mv = s.optJSONArray("missing_video")

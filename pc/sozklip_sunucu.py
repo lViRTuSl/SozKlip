@@ -12,7 +12,7 @@ import ctypes, csv, io, json, os, re, secrets, shutil, socket, subprocess, sys, 
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-VERSION = "0.4.6"
+VERSION = "0.4.7"
 PORT, UDP_PORT, AGENT_PORT = 8765, 8766, 8767
 COMFY, LMS = "http://127.0.0.1:8188", "http://127.0.0.1:1234"
 COMFY_PORTS = (8188, 8000, 8001, 8189)  # portable: 8188, ComfyUI Desktop: 8000
@@ -587,19 +587,41 @@ def gpu_names():
 
 
 def comfy_device():
+    """ComfyUI'nin kullandığı cihaz ve gerçek motor. PyTorch, AMD ROCm (HIP) derlemelerinde de cihazı "cuda" diye adlandırır;
+    motoru pytorch_version (+rocm / +cu) ve kart adından çıkarıyoruz."""
     try:
-        dv = (http_json(COMFY + "/system_stats", timeout=5).get("devices") or [{}])[0]
-        return {"type": dv.get("type", ""), "name": dv.get("name", ""), "vram": int(dv.get("vram_total", 0) or 0)}
+        st = http_json(COMFY + "/system_stats", timeout=5)
+        dv = (st.get("devices") or [{}])[0]
+        tv = str(st.get("system", {}).get("pytorch_version", "")).lower()
+        typ, raw = dv.get("type", ""), dv.get("name", "")
+        name = re.sub(r"^(cuda|xpu|privateuseone|hip):\d+\s*", "", raw).split(" : ")[0].strip() or raw
+        low = raw.lower()
+        if typ == "cpu":
+            eng = "CPU"
+        elif "rocm" in tv or "hip" in tv or (typ == "cuda" and ("amd" in low or "radeon" in low)):
+            eng = "ROCm"
+        elif typ == "cuda":
+            eng = "CUDA"
+        elif typ == "privateuseone" or "directml" in low:
+            eng = "DirectML"
+        elif typ == "xpu":
+            eng = "Intel XPU"
+        else:
+            eng = typ or "?"
+        return {"type": typ, "name": name, "engine": eng, "torch": tv, "vram": int(dv.get("vram_total", 0) or 0)}
     except Exception:
         return None
 
 
 def profile():
-    """flux: ComfyUI ekran kartında ve >=5.5 GB (NVIDIA ya da AMD ROCm); light: CPU / zayıf kart (SDXL Turbo)."""
+    """flux: NVIDIA CUDA >=5.5 GB ya da ROCm/XPU >=12 GB; light (SDXL Turbo): diğerleri.
+    Gerekçe: RX 6600 (gfx1032) ROCm'de ComfyUI bf16 seçiyor ve fp16'ya göre ~3.6 kat yavaş (ComfyUI #16535);
+    12B'lik FLUX bu kartta görsel başına dakikalar sürer, 2.6B'lik SDXL Turbo çok daha hızlıdır."""
     dev = comfy_device() if comfy_up() else None
     if dev:
-        p = "flux" if dev["type"] == "cuda" and dev["vram"] >= 5.5e9 else "light"
-        dev["video"] = p == "flux" and ("nvidia" in dev["name"].lower() or dev["vram"] >= 11e9)
+        e, v = dev.get("engine"), dev["vram"]
+        p = "flux" if (e == "CUDA" and v >= 5.5e9) or (e in ("ROCm", "Intel XPU") and v >= 12e9) else "light"
+        dev["video"] = p == "flux" and (e == "CUDA" or v >= 16e9)
         try:
             jsave(DATA / "profile.json", {"p": p, "dev": dev})
         except Exception:
@@ -692,6 +714,9 @@ def sozklip_status():
                       "kind": "portable" if cdir and (cdir / "main.py").exists() else "desktop" if cdir else None,
                       "gguf_node": bool(cdir and (cdir / "custom_nodes" / "ComfyUI-GGUF").exists())},
             "gpu": gpu_names(), "device": dev, "profile": prof,
+            "tip": ("Hız için: ComfyUI Desktop > Startup arguments > Raw arguments alanına --force-fp16 ekleyip yeniden başlatın "
+                    "(RX 6000 serisinde ComfyUI aksi halde ~3.5 kat yavaş bf16 kullanabiliyor)."
+                    if dev and dev.get("engine") == "ROCm" and re.search(r"RX\s*6\d{3}", dev.get("name", "")) else ""),
             "lmstudio": {"running": lms_up(), "cli": bool(lms_exe()), "app": str(lms_app() or ""), "url": LMS},
             "missing_image": [m[1] for m in missing(cdir, False, prof)],
             "missing_video": [m[1] for m in missing(cdir, True, prof) if m[3] == "video"],
@@ -1612,7 +1637,7 @@ def run_job(job):
         # 2) görseller (ComfyUI FLUX) + isteğe bağlı Wan
         prof, dev = profile()
         video = bool(job.get("video")) and prof == "flux" and (dev or {}).get("video", True)
-        job.update(profile=prof, device=(dev or {}).get("name", ""))
+        job.update(profile=prof, device=" · ".join(x for x in ((dev or {}).get("name", ""), (dev or {}).get("engine", "")) if x))
         if job.get("video") and not video:
             job["note"] = "Bu ekran kartında sahne videosu çok yavaş olacağı için kapalı; görseller hareketli kurgulanıyor."
         need_gpu = any(not (d / f"scene_{i}.png").exists() or (video and not (d / f"frames_{i}").exists())
@@ -1627,7 +1652,7 @@ def run_job(job):
                 raise RuntimeError("ComfyUI çalışmıyor. Bilgisayarda bir kullanıcı oturum açmış olmalı.")
             prof, dev = profile()
             video = video and prof == "flux" and (dev or {}).get("video", True)
-            job.update(profile=prof, device=(dev or {}).get("name", ""))
+            job.update(profile=prof, device=" · ".join(x for x in ((dev or {}).get("name", ""), (dev or {}).get("engine", "")) if x))
         miss = preflight(video, prof) if need_gpu else []
         if miss and agent_up():
             jupdate(job, step="Eksik dosyalar kuruluyor (indirme sürebilir)", stage="kurulum")
