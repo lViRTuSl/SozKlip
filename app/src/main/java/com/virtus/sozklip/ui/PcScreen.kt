@@ -108,7 +108,8 @@ private fun PcStatus(vm: AppViewModel) {
                 " · Kodlayıcı: " + s.optString("encoder", "-"), fontSize = 13.sp)
             val mi = s.optJSONArray("missing_image"); val mv = s.optJSONArray("missing_video")
             Text("Görsel modelleri: " + if ((mi?.length() ?: 0) == 0) "tamam" else "${mi!!.length()} eksik", fontSize = 13.sp)
-            Text("Video modelleri: " + if ((mv?.length() ?: 0) == 0) "tamam" else "${mv!!.length()} eksik", fontSize = 13.sp)
+            if (s.optJSONObject("device")?.optBoolean("video", true) == false) Text("Sahne videoları: bu kartta çok yavaş olduğu için kapalı", fontSize = 13.sp)
+            else Text("Video modelleri: " + if ((mv?.length() ?: 0) == 0) "tamam" else "${mv!!.length()} eksik", fontSize = 13.sp)
             if (s.optString("step").isNotBlank()) Text(s.optString("step"), color = Accent, fontSize = 13.sp)
             s.optJSONObject("downloads")?.let { d ->
                 d.keys().forEach { k ->

@@ -50,12 +50,15 @@ import com.virtus.sozklip.data.*
 fun App(vm: AppViewModel) {
     var settings by remember { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(BgGradient).systemBarsPadding()) {
-        when (vm.screen) {
-            Screen.HOME -> HomeScreen(vm) { settings = true }
-            Screen.SCENES -> ScenesScreen(vm)
-            Screen.EXPORT -> ExportScreen(vm)
-            Screen.PC -> PcScreen(vm)
-            Screen.JOBS -> JobsScreen(vm)
+        // koyu arka planda yazılar siyah kalmasın
+        androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
+            when (vm.screen) {
+                Screen.HOME -> HomeScreen(vm) { settings = true }
+                Screen.SCENES -> ScenesScreen(vm)
+                Screen.EXPORT -> ExportScreen(vm)
+                Screen.PC -> PcScreen(vm)
+                Screen.JOBS -> JobsScreen(vm)
+            }
         }
     }
     BackHandler(vm.screen != Screen.HOME) {

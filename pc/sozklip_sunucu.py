@@ -12,7 +12,7 @@ import ctypes, csv, io, json, os, re, secrets, shutil, socket, subprocess, sys, 
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 PORT, UDP_PORT, AGENT_PORT = 8765, 8766, 8767
 COMFY, LMS = "http://127.0.0.1:8188", "http://127.0.0.1:1234"
 COMFY_PORTS = (8188, 8000, 8001, 8189)  # portable: 8188, ComfyUI Desktop: 8000
@@ -66,7 +66,7 @@ def log(msg):
 
 def jload(p, default):
     try:
-        return json.loads(Path(p).read_text("utf-8"))
+        return json.loads(Path(p).read_text("utf-8-sig"))
     except Exception:
         return default
 
@@ -171,7 +171,10 @@ _comfy_cache = {"t": 0, "v": None}
 def find_comfy():
     if time.time() - _comfy_cache["t"] < 120:
         return _comfy_cache["v"]
-    v = _find_comfy(); _comfy_cache.update(t=time.time(), v=v); return v
+    v = _find_comfy(); _comfy_cache.update(t=time.time() if v else 0, v=v)
+    if v != _comfy_cache.get("logged"):
+        _comfy_cache["logged"] = v; log("ComfyUI klasörü: " + str(v))
+    return v
 
 
 _procs = {"t": 0, "v": []}
@@ -254,7 +257,15 @@ def desktop_base():
         y = c.with_name("extra_models_config.yaml")
         if y.exists():
             bases += re.findall(r"base_path:\s*['\"]?([^'\"\r\n]+)", y.read_text("utf-8", "replace"))
-    bases += [arg_of(l, "base-directory") for l in proc_lines()]
+    for l in proc_lines():
+        bases.append(arg_of(l, "base-directory"))
+        for k in ("user-directory", "input-directory", "output-directory"):
+            v = arg_of(l, k)
+            if v:
+                bases.append(str(Path(v).parent))
+        m = re.search(r"([A-Za-z]:\\[^\"]*?)\\\.venv\\", l)
+        if m:
+            bases.append(m.group(1))
     bases += [str(ud / "Documents" / "ComfyUI") for ud in user_dirs()]
     for b in bases:
         if b and ((Path(b.strip()) / "models").exists() or (Path(b.strip()) / "custom_nodes").exists()):
@@ -287,7 +298,36 @@ def lms_app():
     return find_exe(["Programs/LM Studio/LM Studio.exe", "Programs/lm-studio/LM Studio.exe", "LM Studio/LM Studio.exe"], ["Programs/*M*Studio*/LM Studio.exe"])
 
 
+def comfy_base_live():
+    """Çalışan ComfyUI'ye kendi model klasörünü sorar (Desktop/portable fark etmez)."""
+    if not comfy_up():
+        return None
+    try:
+        fp = http_json(COMFY + "/internal/folder_paths", timeout=10)
+        for key in ("checkpoints", "vae", "unet", "diffusion_models", "text_encoders", "loras"):
+            for d in (fp.get(key) or [[]])[0]:
+                m = Path(d).parent
+                if m.name.lower() == "models" and m.exists():
+                    return m.parent
+    except Exception as e:
+        log("folder_paths okunamadı: " + str(e))
+    try:
+        argv = http_json(COMFY + "/system_stats", timeout=10).get("system", {}).get("argv", [])
+        for k in ("--base-directory", "--user-directory", "--input-directory", "--output-directory"):
+            if k in argv and argv.index(k) + 1 < len(argv):
+                b = Path(argv[argv.index(k) + 1])
+                b = b if k == "--base-directory" else b.parent
+                if (b / "models").exists():
+                    return b
+    except Exception:
+        pass
+    return None
+
+
 def _find_comfy():
+    live = comfy_base_live()
+    if live:
+        return live
     p = dcfg().get("comfy_dir")
     if p and ((Path(p) / "main.py").exists() or (Path(p) / "models").exists()):
         return Path(p)
@@ -491,6 +531,7 @@ def profile():
     dev = comfy_device() if comfy_up() else None
     if dev:
         p = "flux" if dev["type"] == "cuda" and dev["vram"] >= 5.5e9 else "light"
+        dev["video"] = p == "flux" and ("nvidia" in dev["name"].lower() or dev["vram"] >= 11e9)
         try:
             jsave(DATA / "profile.json", {"p": p, "dev": dev})
         except Exception:
@@ -504,9 +545,7 @@ def profile():
 
 def need_models(cdir, video, prof):
     """Eksik modeller; her öğe birbirinin yerine geçebilen seçenekler listesi."""
-    if not cdir:
-        return []
-    has = lambda m: (cdir / "models" / m[0] / m[1]).exists()
+    has = (lambda m: (cdir / "models" / m[0] / m[1]).exists()) if cdir else (lambda m: False)
     out = []
     for g in (["image"] + (["video"] if video else [])) if prof == "flux" else ["light"]:
         ms = [m for m in MODELS if m[3] == g]
@@ -530,7 +569,7 @@ def setup(video):
     try:
         cdir = find_comfy()
         if not cdir:
-            dstate["errors"].append("ComfyUI bulunamadı. ComfyUI portable'ı indirip açın, sonra tekrar deneyin.")
+            dstate["errors"].append("ComfyUI klasörü bulunamadı. ComfyUI'yi (Desktop ya da portable) açıp tekrar deneyin; ayrıntı kayit.txt'de.")
             return
         if not comfy_up():
             dstate["step"] = "ComfyUI başlatılıyor (ekran kartı tespiti)"
@@ -822,7 +861,7 @@ class Server(Base):
                       "gpu": gpu_names(), "device": dev, "profile": prof,
                       "errors": ["Masaüstü yardımcısı kapalı: bilgisayarda oturum açın ya da SozKlipSunucu.exe'yi bir kez çalıştırın."]}
             st["version"] = VERSION; st["update"] = upd
-            st["encoder"] = _enc_cache.get("name") or ("NVIDIA NVENC" if any("nvidia" in g.lower() for g in gpu_names()) else "test edilecek")
+            st["encoder"] = _enc_cache.get("name") or "deneniyor"
             return self.send_json(st)
         if p in ("/sozklip/setup", "/sozklip/start"):
             return self.send_json(agent(p.replace("/sozklip", "") + ("?video=1" if self.q().get("video") == "1" else ""), {}))
@@ -983,7 +1022,7 @@ def run_server():
     threading.Thread(target=udp_responder, daemon=True).start()
     threading.Thread(target=agent_watch, daemon=True).start()
     threading.Thread(target=job_worker, daemon=True).start()
-    threading.Thread(target=lambda: (time.sleep(30), ensure_ffmpeg()), daemon=True).start()
+    threading.Thread(target=lambda: (time.sleep(30), ensure_ffmpeg(), venc()), daemon=True).start()
     threading.Thread(target=auto_update, daemon=True).start()
     try:
         (DATA / "SozKlipSunucu.old.exe").unlink(missing_ok=True)
@@ -1395,10 +1434,10 @@ def run_job(job):
         jwrite(job)
         # 2) görseller (ComfyUI FLUX) + isteğe bağlı Wan
         prof, dev = profile()
-        video = bool(job.get("video")) and prof == "flux"
+        video = bool(job.get("video")) and prof == "flux" and (dev or {}).get("video", True)
         job.update(profile=prof, device=(dev or {}).get("name", ""))
         if job.get("video") and not video:
-            job["note"] = "Bu ekran kartında sahne videosu kapalı; hareketli görsellerle kurgulanıyor."
+            job["note"] = "Bu ekran kartında sahne videosu çok yavaş olacağı için kapalı; görseller hareketli kurgulanıyor."
         need_gpu = any(not (d / f"scene_{i}.png").exists() or (video and not (d / f"frames_{i}").exists())
                        for i in range(len(job["scenes"])))
         if need_gpu and not comfy_up():
@@ -1410,7 +1449,7 @@ def run_job(job):
             else:
                 raise RuntimeError("ComfyUI çalışmıyor. Bilgisayarda bir kullanıcı oturum açmış olmalı.")
             prof, dev = profile()
-            video = video and prof == "flux"
+            video = video and prof == "flux" and (dev or {}).get("video", True)
             job.update(profile=prof, device=(dev or {}).get("name", ""))
         miss = preflight(video, prof) if need_gpu else []
         if miss and agent_up():
