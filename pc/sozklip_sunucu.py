@@ -12,7 +12,7 @@ import ctypes, csv, io, json, os, re, secrets, shutil, socket, subprocess, sys, 
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-VERSION = "0.4.5"
+VERSION = "0.4.6"
 PORT, UDP_PORT, AGENT_PORT = 8765, 8766, 8767
 COMFY, LMS = "http://127.0.0.1:8188", "http://127.0.0.1:1234"
 COMFY_PORTS = (8188, 8000, 8001, 8189)  # portable: 8188, ComfyUI Desktop: 8000
@@ -165,6 +165,12 @@ def run_ps(cmd, cwd=None, timeout=120):
 
 # ================================================================ MASAÜSTÜ YARDIMCISI (kullanıcı oturumu)
 dstate = {"busy": False, "step": "", "downloads": {}, "errors": []}
+
+
+def add_err(msg):
+    if msg not in dstate["errors"]:
+        dstate["errors"].append(msg)
+    log("uyarı: " + msg)
 comfy_proc = None
 
 
@@ -259,7 +265,20 @@ def desktop_base():
         cands += list(Path("C:/Users").glob("*/AppData/Roaming/ComfyUI/config.json"))
     except OSError:
         pass
-    bases = [jload(c, {}).get("basePath") for c in cands]
+    def paths(o):  # ayar dosyasındaki tüm klasör yolları (anahtar adı değişse de)
+        if isinstance(o, dict):
+            for v in o.values():
+                yield from paths(v)
+        elif isinstance(o, list):
+            for v in o:
+                yield from paths(v)
+        elif isinstance(o, str) and len(o) > 3 and o[1:3] in (":\\", ":/"):
+            yield o
+    bases = []
+    for c in cands:
+        cfg = jload(c, {})
+        bases.append(cfg.get("basePath"))
+        bases += list(paths(cfg))
     for c in cands:  # extra_models_config.yaml içindeki base_path
         y = c.with_name("extra_models_config.yaml")
         if y.exists():
@@ -274,6 +293,15 @@ def desktop_base():
         if m:
             bases.append(m.group(1))
     bases += [str(ud / "Documents" / "ComfyUI") for ud in user_dirs()]
+    bases += [str(ud / "OneDrive" / "Documents" / "ComfyUI") for ud in user_dirs()]
+    for dl in "CDEFGHIJ":  # sürücü kökleri: X:\ComfyUI, X:\*\ComfyUI
+        r = Path(f"{dl}:/")
+        if r.exists():
+            bases.append(str(r / "ComfyUI"))
+            try:
+                bases += [str(x) for x in r.glob("*/ComfyUI") if (x / ".venv").exists() or (x / "custom_nodes").exists()]
+            except OSError:
+                pass
     for b in bases:
         if b and ((Path(b.strip()) / "models").exists() or (Path(b.strip()) / "custom_nodes").exists()):
             return Path(b.strip())
@@ -297,8 +325,39 @@ def find_exe(names, globs):
     return None
 
 
+_dexe = {}
+
+
 def desktop_exe():
-    return find_exe(["Programs/@comfyorgcomfyui-electron/ComfyUI.exe", "ComfyUI/ComfyUI.exe"], ["Programs/*omfy*/ComfyUI.exe"])
+    p = find_exe(["Programs/@comfyorgcomfyui-electron/ComfyUI.exe", "Programs/ComfyUI/ComfyUI.exe", "ComfyUI/ComfyUI.exe"],
+                 ["Programs/*omfy*/ComfyUI.exe", "Programs/*omfy*/*/ComfyUI.exe"])
+    if p:
+        return p
+    if "v" not in _dexe:  # kayıt defteri (Program Ekle/Kaldır) ve Başlat menüsü kısayolları
+        ps = r"""
+$r = @()
+foreach ($k in 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*') {
+  Get-ItemProperty $k -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*ComfyUI*' } | ForEach-Object { $r += $_.DisplayIcon; $r += $_.InstallLocation }
+}
+$sh = New-Object -ComObject WScript.Shell
+foreach ($d in "$env:APPDATA\Microsoft\Windows\Start Menu","$env:ProgramData\Microsoft\Windows\Start Menu","$env:USERPROFILE\Desktop","$env:PUBLIC\Desktop") {
+  Get-ChildItem $d -Recurse -Filter '*ComfyUI*.lnk' -ErrorAction SilentlyContinue | ForEach-Object { $r += $sh.CreateShortcut($_.FullName).TargetPath }
+}
+$r | Where-Object { $_ } | ForEach-Object { $_ }
+"""
+        found = None
+        try:
+            out = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=40, creationflags=NOWIN).stdout
+            for line in out.splitlines():
+                c = Path(line.strip().strip('"').split(",")[0])
+                c = c / "ComfyUI.exe" if c.suffix.lower() != ".exe" else c
+                if c.exists() and "uninstall" not in c.name.lower():
+                    found = c; break
+        except Exception as e:
+            log("ComfyUI kısayol araması: " + str(e))
+        _dexe["v"] = found
+        log(f"ComfyUI Desktop programı: {found}")
+    return _dexe["v"]
 
 
 def lms_app():
@@ -373,7 +432,7 @@ def start_comfy():
     if not (cdir and (cdir / "main.py").exists()):
         exe = desktop_exe()
         if not exe:
-            dstate["errors"].append("ComfyUI bulunamadı (ComfyUI Desktop ya da portable kurun).")
+            add_err("ComfyUI bulunamadı (ComfyUI Desktop ya da portable kurun).")
             return False
         log("ComfyUI Desktop başlatılıyor " + str(exe))
         subprocess.Popen([str(exe)])
@@ -422,7 +481,7 @@ def start_lms():
                 subprocess.run([exe, "server", "start"], capture_output=True, timeout=90, creationflags=NOWIN)
             if lms_up():
                 return True
-    dstate["errors"].append("LM Studio sunucusu açılamadı: LM Studio'da Developer > Start Server'a basın." if app or exe
+    add_err("LM Studio sunucusu açılamadı: LM Studio'da Developer > Start Server'a basın." if app or exe
                             else "LM Studio bulunamadı (lmstudio.ai'den kurun).")
     return False
 
@@ -576,9 +635,12 @@ def setup(video):
         return
     dstate.update(busy=True, errors=[])
     try:
+        if not comfy_up():
+            dstate["step"] = "ComfyUI başlatılıyor"
+            start_comfy(); _comfy_cache["t"] = 0
         cdir = find_comfy()
         if not cdir:
-            dstate["errors"].append("ComfyUI klasörü bulunamadı. ComfyUI'yi (Desktop ya da portable) açıp tekrar deneyin; ayrıntı kayit.txt'de.")
+            add_err("ComfyUI klasörü bulunamadı. ComfyUI'yi (Desktop ya da portable) açıp tekrar deneyin; ayrıntı kayit.txt'de.")
             return
         if not comfy_up():
             dstate["step"] = "ComfyUI başlatılıyor (ekran kartı tespiti)"
@@ -593,7 +655,7 @@ def setup(video):
                 if download(url, cdir / "models" / sub / name):
                     break
             else:
-                dstate["errors"].append("İndirilemedi: " + alts[0][1])
+                add_err("İndirilemedi: " + alts[0][1])
         if new_node and comfy_up():
             dstate["step"] = "ComfyUI yeniden başlatılıyor (yeni düğüm)"
             log("ComfyUI yeniden başlatılıyor")
@@ -613,12 +675,12 @@ def setup(video):
                 time.sleep(2)
             time.sleep(3)
             if not start_comfy():
-                dstate["errors"].append("Yeni düğüm kuruldu ama ComfyUI yeniden açılamadı: ComfyUI'yi kapatıp açın.")
+                add_err("Yeni düğüm kuruldu ama ComfyUI yeniden açılamadı: ComfyUI'yi kapatıp açın.")
         dstate["step"] = "Servisler başlatılıyor"
         start_comfy(); start_lms()
         dstate["step"] = "Hazır"
     except Exception as e:
-        dstate["errors"].append(str(e))
+        add_err(str(e))
     finally:
         dstate["busy"] = False
 
@@ -655,10 +717,13 @@ class Agent(Base):
             return self.send_json({"ok": True})
         if p == "/status":
             return self.send_json(sozklip_status())
+        if p == "/lms_load":
+            return self.send_json(lms_load(self.jbody().get("model", "")))
         if p == "/setup":
             threading.Thread(target=setup, args=(self.q().get("video") == "1",), daemon=True).start()
             return self.send_json({"ok": True})
         if p == "/start":
+            dstate["errors"] = []
             threading.Thread(target=lambda: (start_comfy(), start_lms()), daemon=True).start()
             return self.send_json({"ok": True})
         if p == "/restart":  # güncellemeden sonra yeni exe ile yeniden aç
@@ -1191,10 +1256,43 @@ def pick_llm(want=""):
     return next((m["id"] for m in ms if m["loaded"]), ids[0] if ids else None)
 
 
-def llm_chat(prompt, want="", timeout=900):
+def llm_loaded():
+    try:
+        return [m["id"] for m in http_json(LMS + "/api/v0/models", timeout=10).get("data", []) if m.get("state") == "loaded"]
+    except Exception:
+        return None  # eski LM Studio: bilinmiyor
+
+
+def lms_load(model):
+    """Masaüstü yardımcısında: modeli ekran kartına, geniş bağlamla yükler."""
+    exe = lms_exe()
+    if not exe:
+        return {"ok": False, "out": "lms bulunamadı"}
+    r = subprocess.run([exe, "load", model, "--gpu", "max", "--context-length", "16384", "-y"],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900, creationflags=NOWIN)
+    out = (r.stdout + r.stderr).strip()[-400:]
+    log(f"lms load {model}: {r.returncode} {out}")
+    return {"ok": r.returncode == 0, "out": out}
+
+
+def llm_chat(prompt, want="", timeout=600, on_step=None):
     mid = pick_llm(want)
     if not mid:
         raise RuntimeError("LM Studio'da model yok")
+    loaded = llm_loaded()
+    if loaded is not None and mid not in loaded:
+        if on_step:
+            on_step(f"Model yükleniyor: {mid}")
+        r = None
+        if agent_up():
+            try:
+                r = agent("/lms_load", {"model": mid}, timeout=930)
+            except Exception as e:
+                r = {"ok": False, "out": str(e)}
+        if not (llm_loaded() or []) and loaded == []:
+            log(f"model yüklenemedi ({r}); LM Studio'nun kendisi yüklemeyi deneyecek")
+    if on_step:
+        on_step(f"Sahne istemleri yazılıyor ({mid})")
     r = http_json(LMS + "/v1/chat/completions", {"model": mid, "temperature": 0.8,
                                                   "messages": [{"role": "user", "content": prompt}]}, timeout=timeout)
     return mid, r["choices"][0]["message"]["content"]
@@ -1495,7 +1593,7 @@ def run_job(job):
             jupdate(job, step="Sahne istemleri yazılıyor (LM Studio)", stage="istem", progress=0.02)
             plan = {"bible": "", "scenes": {}}
             try:
-                mid, txt = llm_chat(job["plan_prompt"], job.get("llm_model", ""))
+                mid, txt = llm_chat(job["plan_prompt"], job.get("llm_model", ""), on_step=lambda t: jupdate(job, step=t))
                 o = clean_json(txt)
                 plan["bible"] = o.get("bible", "")
                 for k, s in enumerate(o.get("scenes", [])):
