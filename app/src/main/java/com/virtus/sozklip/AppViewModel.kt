@@ -275,11 +275,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun saveToGallery(f: File): Uri {
-        val name = "SozKlip_${songTitle.take(30).replace(Regex("[^\\p{L}\\p{N}]+"), "_")}_${aspect.label.replace(':', 'x')}_${System.currentTimeMillis() / 1000}.mp4"
+        val name = "SozMuzikKlip_${songTitle.take(30).replace(Regex("[^\\p{L}\\p{N}]+"), "_")}_${aspect.label.replace(':', 'x')}_${System.currentTimeMillis() / 1000}.mp4"
         val cv = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, name)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            if (Build.VERSION.SDK_INT >= 29) { put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/SozKlip"); put(MediaStore.Video.Media.IS_PENDING, 1) }
+            if (Build.VERSION.SDK_INT >= 29) { put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/SozMuzikKlipAI"); put(MediaStore.Video.Media.IS_PENDING, 1) }
         }
         val r = ctx.contentResolver
         val uri = r.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv)!!

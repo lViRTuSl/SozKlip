@@ -106,7 +106,7 @@ fun HomeScreen(vm: AppViewModel, openSettings: () -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("SözKlip", fontSize = 34.sp, fontWeight = FontWeight.Black, color = Accent)
+                Text("SözMüZiK KliP AI", fontSize = 28.sp, fontWeight = FontWeight.Black, color = Accent)
                 Text("Şarkından yapay zekâ ile klip", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             IconButton(openSettings) { Icon(Icons.Outlined.Settings, "Ayarlar") }
@@ -265,7 +265,7 @@ fun ExportScreen(vm: AppViewModel) {
             DisposableEffect(player) { onDispose { player.release() } }
             AndroidView({ PlayerView(it).apply { this.player = player } },
                 Modifier.fillMaxWidth().aspectRatio(vm.aspect.w / vm.aspect.h.toFloat()).clip(RoundedCornerShape(20.dp)))
-            Text("Galeride Movies/SozKlip klasörüne kaydedildi.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Galeride Movies/SozMuzikKlipAI klasörüne kaydedildi.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             GradientButton("Paylaş", icon = Icons.Filled.Share) { vm.shareIntent()?.let(ctx::startActivity) }
             vm.social?.let { s ->
                 Section("Paylaşım metni", Icons.Filled.Tag) {

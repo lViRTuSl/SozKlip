@@ -7,12 +7,12 @@ import android.os.Environment
 import android.provider.MediaStore
 import java.io.File
 
-/** Üretilen sahneleri parça parça telefonun Download/SozKlip/<proje> klasörüne kaydeder. */
+/** Üretilen sahneleri parça parça telefonun Download/SozMuzikKlipAI/<proje> klasörüne kaydeder. */
 object ProjectStore {
     fun folder(project: String) = project.trim().ifBlank { "Klip" }.replace(Regex("[\\\\/:*?\"<>|]+"), "_").take(60)
 
     fun save(ctx: Context, project: String, name: String, bytes: ByteArray, mime: String) = runCatching {
-        val dir = "SozKlip/" + folder(project)
+        val dir = "SozMuzikKlipAI/" + folder(project)
         if (Build.VERSION.SDK_INT >= 29) {
             val r = ctx.contentResolver
             val cv = ContentValues().apply {
