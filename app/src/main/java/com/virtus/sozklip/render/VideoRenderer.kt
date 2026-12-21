@@ -177,7 +177,6 @@ class VideoRenderer(
         if (tail < 1200) c.drawColor(Color.argb(((1 - tail / 1200f) * 255).toInt().coerceIn(0, 255), 0, 0, 0))
 
         val first = lines.firstOrNull()?.startMs ?: Long.MAX_VALUE
-        if (t < min(first - 300, 6000L)) drawTitle(c, t, min(first - 300, 6000L))
         if (karaoke) drawLyrics(c, t)
     }
 

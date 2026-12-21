@@ -145,7 +145,7 @@ class CloudAi(private val http: OkHttpClient, private val prefs: Prefs) {
                 }
             "stability" -> {
                 val body = MultipartBody.Builder().setType(MultipartBody.FORM)
-                    .addFormDataPart("prompt", prompt.take(10000)).addFormDataPart("aspect_ratio", ratio)
+                    .addFormDataPart("prompt", prompt.take(10000)).addFormDataPart("negative_prompt", Planner.NEGATIVE).addFormDataPart("aspect_ratio", ratio)
                     .addFormDataPart("output_format", "jpeg").addFormDataPart("seed", seed.toString()).build()
                 exec(Request.Builder().url("https://api.stability.ai/v2beta/stable-image/generate/$model").post(body)
                     .header("Authorization", "Bearer $key").header("Accept", "image/*").build())

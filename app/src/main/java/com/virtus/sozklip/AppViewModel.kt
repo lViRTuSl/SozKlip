@@ -270,7 +270,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 progress = 1f
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) { error = "Video oluşturulamadı: ${e.message}" } finally { busy = false; stage = "" }
-            social = socialJob.await()
+            social = socialJob.await()?.replace("**", "")?.trim()
         }
     }
 

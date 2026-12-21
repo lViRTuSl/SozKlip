@@ -23,7 +23,13 @@ Example: "my heart is broken" -> NOT a drawing of a broken heart, BUT a lonely, 
 - Vary shots (wide establishing, medium, close-up on face/hands, detail, silhouette) like a real edited music video.
 - Instrumental parts: atmospheric shots that carry the mood (landscape, city, sky, small symbolic details).
 - Chorus moments: the most striking, emotional, high-energy images.
-- One single frame per prompt. No text, letters, captions, logos, watermarks, borders or split panels.
+- One single frame per prompt. No borders or split panels.
+- ABSOLUTELY NO WRITTEN WORDS IN THE IMAGE: never quote, copy or translate lyric lines into the prompt, never use quotation marks,
+  never mention signs, posters, books, screens, captions, subtitles, letters, banners or anything that could contain writing.
+- Each prompt must be rich and specific (like a cinematographer's shot note): who is in frame and what exactly they are doing,
+  facial expression and body language that carry the feeling, the environment and props, time of day and weather,
+  light source/direction/quality, color palette, lens and camera angle, depth of field, atmosphere (haze, rain, dust, glow),
+  and one subtle symbolic visual detail that deepens the emotion.
 """
 
     private val shots = listOf("wide establishing shot", "medium shot", "intimate close-up", "detail shot", "silhouette shot", "low-angle shot")
@@ -125,8 +131,9 @@ Scenes to direct:
 $sceneList
 
 Tasks:
-1) "bible": one English paragraph (max 90 words) fixing the main character(s) look and wardrobe, setting, era, color palette and lighting so all images stay consistent. Base it on the song's meaning.
-2) For EVERY scene id above write one English image prompt (45-80 words) following the CORE RULE, plus a camera move from: zoom_in, zoom_out, pan_left, pan_right, pan_up, pan_down (match the energy).
+1) "bible": one English paragraph (max 110 words; describe faces, age, hair, wardrobe precisely) fixing the main character(s) look and wardrobe, setting, era, color palette and lighting so all images stay consistent. Base it on the song's meaning.
+2) For EVERY scene id above write one detailed English image prompt (80-120 words) following the CORE RULE and all rules above,
+   continuing the story from the previous scene (same characters, wardrobe and palette from the bible), plus a camera move from: zoom_in, zoom_out, pan_left, pan_right, pan_up, pan_down (match the energy).
 Return ONLY JSON: {"bible":"...","scenes":[{"i":0,"prompt":"...","motion":"zoom_in"}]}
 """.trimIndent()
         return prompt
@@ -146,14 +153,23 @@ Return ONLY JSON: {"bible":"...","scenes":[{"i":0,"prompt":"...","motion":"zoom_
     }
 
     fun fallbackPrompt(sc: Scene, style: String, extra: String): String =
-        "emotional music video scene, ${shots[sc.id % shots.size]}, mood of the lyrics: \"${sc.lyrics.ifEmpty { "instrumental, atmospheric" }}\"" +
-            (if (extra.isNotBlank()) ", $extra" else "")
+        "cinematic music video still, ${shots[sc.id % shots.size]}, a person in a deeply emotional moment, expressive face and body language, " +
+            "atmospheric light and haze, rich color grading, evocative environment" + (if (extra.isNotBlank()) ", $extra" else "")
 
     /** Görsel modeline gidecek son prompt. */
     fun finalPrompt(sc: Scene, bible: String, style: String, aspect: Aspect): String =
-        listOf(bible.take(450), sc.prompt, "Style: $style", aspect.composition,
-            "single frame, no text, no letters, no watermark")
+        listOf(clean(bible).take(600), clean(sc.prompt), "Style: $style", aspect.composition,
+            "pure photographic image with no typography, no lettering, no captions, no subtitles, no watermark, no logo")
             .filter { it.isNotBlank() }.joinToString(". ")
+
+    /** Görsel modelinin resme yazı çizmesine yol açan tırnaklı söz parçalarını ve yazı çağrıştıran kelimeleri temizler. */
+    fun clean(p: String): String = p
+        .replace(Regex("[\"“”„«»][^\"“”„«»]{0,200}[\"“”„«»]"), "")
+        .replace(Regex("(?i)\\b(text|caption|subtitle|lyrics?|words?|letters?|sign|poster|banner|quote)s?\\b"), "")
+        .replace(Regex("\\s{2,}"), " ").trim()
+
+    /** Negatif istemi destekleyen servisler için. */
+    const val NEGATIVE = "text, letters, words, typography, caption, subtitle, watermark, logo, signature, blurry, deformed hands, extra fingers"
 
     suspend fun socialText(ask: suspend (String) -> String, title: String, lines: List<LyricLine>): String? {
         val p = """
