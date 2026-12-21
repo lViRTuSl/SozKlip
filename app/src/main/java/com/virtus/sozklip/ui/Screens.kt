@@ -296,8 +296,8 @@ fun SettingsDialog(vm: AppViewModel, onClose: () -> Unit) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(key, { key = it }, label = { Text("Gemini API anahtarı (isteğe bağlı)") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-                Text("Ücretsiz anahtar: aistudio.google.com → Get API key. Anahtarla sözler şarkıya otomatik zamanlanır.", fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                KeyHelp("https://aistudio.google.com/apikey", "Gemini anahtarı al",
+                    "1. Google hesabınla aç.\n2. \"Create API key\"e bas.\n3. Anahtarı kopyalayıp yukarıdaki alana yapıştır.\nÜcretsizdir; sözleri şarkıya zamanlar ve sahneleri yazar.")
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Önce cihazdaki Gemini Nano")
@@ -309,8 +309,8 @@ fun SettingsDialog(vm: AppViewModel, onClose: () -> Unit) {
                 OutlinedTextField(tm, { tm = it }, label = { Text("Metin modeli") }, singleLine = true)
                 OutlinedTextField(gk, { gk = it }, label = { Text("Groq API anahtarı (yedek, isteğe bağlı)") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation())
-                Text("Gemini çalışmazsa sahneleri Groq yazar. Ücretsiz anahtar: console.groq.com → API Keys.", fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                KeyHelp("https://console.groq.com/keys", "Groq anahtarı al",
+                    "1. Ücretsiz Groq hesabı aç ya da giriş yap.\n2. \"Create API Key\"e bas, bir ad ver.\n3. Anahtar bir kez gösterilir: kopyalayıp yukarıya yapıştır.\nGemini çalışmazsa sahneleri Groq yazar.")
                 OutlinedTextField(im, { im = it }, label = { Text("Görsel modeli (Nano Banana)") }, singleLine = true)
                 Text("Bu telefonda üret (internetsiz)", fontWeight = FontWeight.Bold)
                 Text("SD-Turbo modeli telefona bir kez indirilir; görseller tamamen cihazda üretilir (512 px, sahne başı ~20-60 sn).",
@@ -326,17 +326,27 @@ fun SettingsDialog(vm: AppViewModel, onClose: () -> Unit) {
                     Switch(loc, { loc = it }, enabled = vm.localGen.ready)
                 }
                 Text("Ücretsiz görsel servisleri (sırayla denenir)", fontWeight = FontWeight.Bold)
-                Text("Cloudflare (önerilen): dash.cloudflare.com → ücretsiz hesap → AI → Workers AI → Use REST API. Günlük ücretsiz kota yaklaşık 170 görsel.",
-                    fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Cloudflare (önerilen): günde yaklaşık 170 ücretsiz görsel, kart gerekmez.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(cfA, { cfA = it }, label = { Text("Cloudflare Account ID") }, singleLine = true)
                 OutlinedTextField(cfT, { cfT = it }, label = { Text("Cloudflare API Token") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation())
-                Text("Pollinations: enter.pollinations.ai üzerinden ücretsiz anahtar (isteğe bağlı).", fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                KeyHelp("https://dash.cloudflare.com/sign-up/workers-and-pages", "Cloudflare hesabı ve anahtar",
+                    "1. Ücretsiz Cloudflare hesabı aç ya da giriş yap.\n2. Sol menüde AI > Workers AI'yi aç.\n3. \"Use REST API\"ye bas.\n4. \"Account ID\" değerini kopyalayıp Account ID alanına yapıştır.\n5. \"Create a Workers AI API Token\" > \"Create API Token\" > \"Copy API Token\"; bunu Token alanına yapıştır.")
+                KeyHelp("https://enter.pollinations.ai", "Pollinations anahtarı al",
+                    "İsteğe bağlı: anahtarsız da çalışır (15 sn'de bir görsel). Anahtar için sayfada giriş yapıp anahtar oluştur ve aşağıya yapıştır; görseller daha hızlı gelir.")
                 OutlinedTextField(pk, { pk = it }, label = { Text("Pollinations anahtarı") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation())
             }
         },
         confirmButton = { TextButton({ vm.prefs.apiKey = key; vm.prefs.textModel = tm; vm.prefs.imageModel = im; vm.prefs.preferNano = nano; vm.prefs.cfAccount = cfA; vm.prefs.cfToken = cfT; vm.prefs.pollKey = pk; vm.prefs.groqKey = gk; vm.prefs.localImages = loc && vm.localGen.ready; onClose() }) { Text("Kaydet") } },
         dismissButton = { TextButton(onClose) { Text("Kapat") } })
+}
+
+@Composable
+fun KeyHelp(url: String, label: String, steps: String) {
+    val uri = androidx.compose.ui.platform.LocalUriHandler.current
+    Column {
+        OutlinedButton({ runCatching { uri.openUri(url) } }) { Text(label) }
+        Text(steps, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
 }
