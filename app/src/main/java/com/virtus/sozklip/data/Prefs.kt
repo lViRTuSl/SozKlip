@@ -29,5 +29,25 @@ class Prefs(ctx: Context) {
     fun usable(pr: Provider): Boolean =
         on(pr) && (!pr.needsKey || key(pr).isNotBlank()) && (pr.extraLabel == null || extra(pr).isNotBlank())
 
-    fun active(kind: Kind): List<Provider> = Providers.all.filter { it.kind == kind && usable(it) }
+    /** Etkin, anahtarı tam ve kotası bitmemiş olanlar (sırayla). */
+    fun active(kind: Kind): List<Provider> = Providers.all.filter { it.kind == kind && usable(it) && !exhausted(it) }
+
+    // ---------- kullanım sayacı (uygulamanın kendi kaydı) ----------
+    private fun today() = java.time.LocalDate.now(java.time.ZoneOffset.UTC).toString()
+    fun usedToday(pr: Provider): Int = if (p.getString("ud_" + pr.id, "") == today()) p.getInt("uc_" + pr.id, 0) else 0
+    fun countUse(pr: Provider) = p.edit().putString("ud_" + pr.id, today()).putInt("uc_" + pr.id, usedToday(pr) + 1).putString("ue_" + pr.id, "").apply()
+    fun lastError(pr: Provider): String = p.getString("ue_" + pr.id, "") ?: ""
+    fun setError(pr: Provider, msg: String) = p.edit().putString("ue_" + pr.id, msg.take(160)).apply()
+    fun exhausted(pr: Provider): Boolean = p.getLong("ux_" + pr.id, 0) > System.currentTimeMillis()
+    fun exhaustedUntil(pr: Provider): Long = p.getLong("ux_" + pr.id, 0)
+    /** Kota bitti: sağlayıcının günlük sıfırlanmasına kadar atlanır (Gemini: Pasifik gece yarısı ≈ 08:00 UTC, diğerleri 00:00 UTC). */
+    fun markExhausted(pr: Provider) {
+        val now = java.time.ZonedDateTime.now(java.time.ZoneOffset.UTC)
+        var reset = now.toLocalDate().atStartOfDay(java.time.ZoneOffset.UTC).plusHours(if (pr.id.startsWith("gemini")) 8 else 0)
+        while (!reset.isAfter(now)) reset = reset.plusDays(1)
+        p.edit().putLong("ux_" + pr.id, reset.toInstant().toEpochMilli()).apply()
+    }
+    fun clearExhausted(pr: Provider) = p.edit().remove("ux_" + pr.id).apply()
+    fun remote(pr: Provider): String = p.getString("ur_" + pr.id, "") ?: ""
+    fun setRemote(pr: Provider, v: String) = p.edit().putString("ur_" + pr.id, v).apply()
 }

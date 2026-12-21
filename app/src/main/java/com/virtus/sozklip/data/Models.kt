@@ -1,6 +1,7 @@
 package com.virtus.sozklip.data
 
-data class LyricLine(val text: String, val startMs: Long = -1, val endMs: Long = -1)
+/** words: sözdeki her kelimenin [başlangıç, bitiş] ms'si (text.split boşluk sırasıyla); boşsa satır boyunca eşit dolar. */
+data class LyricLine(val text: String, val startMs: Long = -1, val endMs: Long = -1, val words: List<LongArray> = emptyList())
 
 enum class Motion { ZOOM_IN, ZOOM_OUT, PAN_LEFT, PAN_RIGHT, PAN_UP, PAN_DOWN;
     companion object {

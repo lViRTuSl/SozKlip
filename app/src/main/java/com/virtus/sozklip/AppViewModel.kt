@@ -28,7 +28,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx get() = getApplication<Application>()
     val prefs = Prefs(app)
     private val http = OkHttpClient.Builder().dns(SafeDns.create()).connectTimeout(30, TimeUnit.SECONDS).readTimeout(180, TimeUnit.SECONDS).build()
-    private val ai = CloudAi(http, prefs)
+    val ai = CloudAi(http, prefs)
+    var quotaTick by mutableStateOf(0)
+
+    /** Ana ekrandaki servis listesi için: kalan hak / anahtar durumu sorgusu. */
+    fun checkQuotas() = viewModelScope.launch {
+        Providers.all.filter { prefs.on(it) && (!it.needsKey || prefs.key(it).isNotBlank()) }
+            .map { pr -> async { ai.check(pr) } }.awaitAll()
+        quotaTick++
+    }
+    fun toggle(pr: Provider, on: Boolean) { prefs.setOn(pr, on); if (on) prefs.clearExhausted(pr); quotaTick++ }
+    private fun saveToProject(name: String, bytes: ByteArray, mime: String) = ProjectStore.save(ctx, songTitle, name, bytes, mime)
     private val images = ImageGen(ai, prefs)
     private val work = File(app.filesDir, "work").apply { mkdirs() }
 
@@ -92,12 +102,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME); if (c.moveToFirst() && i >= 0) c.getString(i) else null
     }
 
+    /** Sözleri şarkıya oturtur: 1) Groq Whisper kelime zamanları + hizalama, 2) Gemini sesi dinleyerek, 3) tahmini yayma. */
+    private suspend fun alignAuto(parsed: List<LyricLine>, durationMs: Long, cl: GeminiCloud?): List<LyricLine> {
+        val groq = Providers.byId("groq")
+        val bytes = withContext(Dispatchers.IO) { songFile.readBytes() }
+        if (prefs.usable(groq) && !prefs.exhausted(groq) && bytes.size < 25_000_000) {
+            stage = "Şarkıdaki sözler dinleniyor (Whisper, kelime kelime)…"
+            try {
+                val tr = parsed.any { l -> l.text.any { it in "çğıöşüÇĞİÖŞÜ" } }
+                val heard = ai.transcribeWords(groq, bytes, if (tr) "tr" else null)
+                WordAlign.align(parsed, heard, durationMs)?.let { engineInfo = "Zamanlama: Whisper (kelime kelime)"; return it }
+                engineInfo = "Zamanlama: Whisper sözleri yeterince eşleştiremedi"
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { engineInfo = "Zamanlama: Whisper olmadı (${e.message?.take(50)})" }
+        }
+        if (cl != null) {
+            stage = "Gemini şarkıyı dinleyip sözleri zamanlıyor…"
+            try {
+                return Planner.alignWithCloud(cl, prefs.model(gemini), bytes, parsed, durationMs).also { engineInfo = "Zamanlama: Gemini (ses)" }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { engineInfo = "Zamanlama: tahmini (${e.message?.take(60)})" }
+        } else if (!engineInfo.startsWith("Zamanlama: Whisper")) engineInfo = "Zamanlama: tahmini (Groq ya da Gemini anahtarıyla kesinleşir)"
+        return Lyrics.distribute(parsed, durationMs)
+    }
+
     // ---------- sahneleri oluştur ----------
     fun buildScenes() {
         val an = analysis ?: run { error = "Önce MP3 seç"; return }
         job?.cancel()
         job = viewModelScope.launch {
-            busy = true; error = null; progress = 0f; screen = Screen.SCENES; scenes = emptyList()
+            busy = true; error = null; progress = 0f; screen = Screen.SCENES; scenes = emptyList(); engineInfo = ""
             try {
                 val cl = cloud()
                 val parsed = Lyrics.parse(lyricsText)
@@ -105,17 +137,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 lines = when {
                     parsed.isEmpty() -> emptyList()
                     parsed.first().startMs >= 0 -> parsed.also { engineInfo = "Zamanlama: LRC" }
-                    cl != null -> {
-                        stage = "Gemini şarkıyı dinleyip sözleri zamanlıyor…"
-                        try {
-                            val bytes = withContext(Dispatchers.IO) { songFile.readBytes() }
-                            Planner.alignWithCloud(cl, prefs.model(gemini), bytes, parsed, an.durationMs).also { engineInfo = "Zamanlama: Gemini (ses)" }
-                        } catch (e: Exception) {
-                            engineInfo = "Zamanlama: tahmini (${e.message?.take(60)})"
-                            Lyrics.distribute(parsed, an.durationMs)
-                        }
-                    }
-                    else -> Lyrics.distribute(parsed, an.durationMs).also { engineInfo = "Zamanlama: tahmini (LRC ya da API anahtarı ile kesinleşir)" }
+                    else -> alignAuto(parsed, an.durationMs, cl)
                 }
                 // 2) ritme oturan sahneler
                 stage = "Sahneler ritme göre bölünüyor…"
@@ -132,6 +154,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     Planner.Plan("", sc.map { it.copy(prompt = Planner.fallbackPrompt(it, style, extraPrompt)) })
                 }
                 bible = plan.bible; sc = plan.scenes; scenes = sc
+                saveToProject("sahneler.txt", buildString {
+                    appendLine("$songTitle — ${STYLES[styleIdx].label}"); appendLine(engineInfo); appendLine("Hikâye: $bible"); appendLine()
+                    sc.forEach { appendLine("Sahne ${it.id + 1}  ${Lyrics.fmt(it.startMs)}–${Lyrics.fmt(it.endMs)}\nSöz: ${it.lyrics}\nİstem: ${it.prompt}\n") }
+                }.toByteArray(), "text/plain")
                 // 4) görseller
                 generateImages(sc.map { it.id })
             } catch (e: CancellationException) { throw e
@@ -152,6 +178,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val f = File(work, "scene_${id}_${System.currentTimeMillis()}.jpg")
                 val src = images.generate(Planner.finalPrompt(s, bible, style, aspect), aspect.w, aspect.h, seed = 1000 + id, out = f)
                 update(id) { it.copy(imagePath = f.path, status = SceneStatus.DONE, source = src, framesDir = null) }
+                saveToProject("sahne_%02d.jpg".format(id + 1), f.readBytes(), "image/jpeg")
             } catch (e: CancellationException) { throw e
             } catch (e: ProviderDown) {
                 down = e.message; update(id) { it.copy(status = SceneStatus.FAILED, error = "servis yok") }
@@ -180,6 +207,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val mp4 = ai.video(pr, withContext(Dispatchers.IO) { File(img).readBytes() }, Planner.finalPrompt(s, bible, style, aspect), ratio) {
                     stage = "Sahne $n/${ids.size} videosu (${pr.name}): $it"
                 }
+                saveToProject("sahne_%02d.mp4".format(id + 1), mp4, "video/mp4")
                 val dir = withContext(Dispatchers.Default) { VideoFrames.extract(mp4, File(work, "frames_${id}_${System.currentTimeMillis()}"), aspect.w) }
                 update(id) { it.copy(framesDir = dir.path, source = "${it.source} + ${pr.name}") }
             } catch (e: CancellationException) { throw e

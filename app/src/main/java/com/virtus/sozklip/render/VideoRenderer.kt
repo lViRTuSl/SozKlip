@@ -239,8 +239,7 @@ class VideoRenderer(
         c.save(); c.translate((W - W * 0.86f) / 2f, baseY)
         dimPaint.alpha = (150 * a).toInt(); dim.draw(c)
         // karaoke: söylenen kısım parlak
-        val q = ((t - l.startMs).toFloat() / max(1L, l.endMs - l.startMs)).coerceIn(0f, 1f)
-        val chars = (q * l.text.length).toInt()
+        val chars = litChars(l, t)
         litPaint.alpha = (255 * a).toInt()
         for (ln in 0 until lit.lineCount) {
             val ls = lit.getLineStart(ln); val le = lit.getLineEnd(ln)
@@ -251,6 +250,23 @@ class VideoRenderer(
             lit.draw(c); c.restore()
         }
         c.restore()
+    }
+
+    /** Parlayacak karakter sayısı: kelime zamanları varsa kelime kelime (hece hızında dolarak), yoksa satır boyunca eşit. */
+    private fun litChars(l: LyricLine, t: Long): Int {
+        if (l.words.isEmpty()) {
+            val q = ((t - l.startMs).toFloat() / max(1L, l.endMs - l.startMs)).coerceIn(0f, 1f)
+            return (q * l.text.length).toInt()
+        }
+        val spans = Regex("\\S+").findAll(l.text).toList()
+        var chars = 0
+        for ((k, m) in spans.withIndex()) {
+            val w = l.words.getOrNull(k) ?: break
+            if (t >= w[1]) { chars = m.range.last + 1; continue }
+            if (t > w[0]) chars = m.range.first + ((t - w[0]).toFloat() / max(1L, w[1] - w[0]) * m.value.length).toInt()
+            break
+        }
+        return chars
     }
 
     private fun drawTitle(c: Canvas, t: Long, until: Long) {

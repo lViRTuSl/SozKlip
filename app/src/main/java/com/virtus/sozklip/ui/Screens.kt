@@ -111,6 +111,7 @@ fun HomeScreen(vm: AppViewModel, openSettings: () -> Unit) {
             }
             IconButton(openSettings) { Icon(Icons.Outlined.Settings, "Ayarlar") }
         }
+        AiStatusSection(vm, openSettings)
         Section("Şarkı", Icons.Filled.MusicNote) {
             if (vm.songName.isNotEmpty()) {
                 Text(vm.songName, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -330,5 +331,43 @@ fun KeyHelp(url: String, label: String, steps: String) {
     Column {
         OutlinedButton({ runCatching { uri.openUri(url) } }) { Text(label) }
         Text(steps, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/** Ana ekran: anahtarı girilmiş servisler, kalan hak / bugünkü kullanım ve aç/kapa. */
+@Composable
+private fun AiStatusSection(vm: AppViewModel, openSettings: () -> Unit) {
+    val prefs = vm.prefs
+    val tick = vm.quotaTick
+    LaunchedEffect(Unit) { vm.checkQuotas() }
+    val list = remember(tick) { com.virtus.sozklip.data.Providers.all.filter { !it.needsKey || prefs.key(it).isNotBlank() } }
+    Section("Yapay zekâ servisleri", Icons.Filled.AutoAwesome) {
+        if (list.isEmpty()) Text("Anahtar girilmiş servis yok. Ayarlar'dan ekle.", fontSize = 13.sp)
+        list.forEach { pr ->
+            key(pr.id, tick) {
+                var on by remember { mutableStateOf(prefs.on(pr)) }
+                val used = prefs.usedToday(pr)
+                val parts = mutableListOf<String>()
+                if (prefs.exhausted(pr)) parts += "kota bitti, " + java.text.SimpleDateFormat("HH:mm", java.util.Locale("tr")).format(java.util.Date(prefs.exhaustedUntil(pr))) + "'de yenilenir; sıradaki kullanılıyor"
+                prefs.remote(pr).takeIf { it.isNotBlank() }?.let { parts += it }
+                parts += when (pr.id) {
+                    "cloudflare" -> "bugün $used görsel · tahmini kalan ~${(170 - used).coerceAtLeast(0)}"
+                    else -> "bugün $used istek (uygulama sayacı)"
+                }
+                prefs.lastError(pr).takeIf { it.isNotBlank() && !prefs.exhausted(pr) }?.let { parts += "son hata: $it" }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("${pr.name} · ${pr.kind.title.substringBefore(' ')}", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                        Text(parts.joinToString(" · "), fontSize = 12.sp,
+                            color = if (prefs.exhausted(pr)) Accent2 else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(on, { on = it; vm.toggle(pr, it) })
+                }
+            }
+        }
+        Row {
+            TextButton({ vm.checkQuotas() }) { Text("Kotaları yenile") }
+            TextButton(openSettings) { Text("Servisleri düzenle") }
+        }
     }
 }
