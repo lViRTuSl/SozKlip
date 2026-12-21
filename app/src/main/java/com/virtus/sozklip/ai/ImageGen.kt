@@ -12,7 +12,7 @@ import java.io.IOException
 class ProviderDown(msg: String) : Exception(msg)
 
 /** Etkin görsel sağlayıcılarını Ayarlar'daki sırayla dener; kota/anahtar sorunu olanı o tur için atlar. */
-class ImageGen(private val ai: CloudAi, private val prefs: Prefs) {
+class ImageGen(private val ai: CloudAi, private val prefs: Prefs, private val notify: (String) -> Unit) {
     private val off = HashSet<String>()
     private val gate = Mutex()
     private var lastCall = 0L
@@ -23,8 +23,10 @@ class ImageGen(private val ai: CloudAi, private val prefs: Prefs) {
         val list = prefs.active(Kind.IMAGE)
         if (list.isEmpty()) throw ProviderDown("Ayarlar'da etkin görsel servisi yok")
         val errors = mutableListOf<String>()
+        var failed: String? = null
         for (pr in list) {
             if (pr.id in off) continue
+            failed?.let { notify("$it; ${pr.name} kullanılıyor"); failed = null }
             for (attempt in 0 until 3) {
                 // Pollinations anahtarsız kullanımda istekler arası ~15 sn ister
                 val gap = if (pr.id == "pollinations" && prefs.key(pr).isBlank()) 16000 else 2000
@@ -49,6 +51,7 @@ class ImageGen(private val ai: CloudAi, private val prefs: Prefs) {
                     errors += "${pr.name}: ${e.message}"; off += pr.id; break
                 }
             }
+            failed = "${pr.name} çalışmadı (${errors.lastOrNull()?.substringAfter(": ")?.take(70) ?: "hata"})"
         }
         if (list.all { it.id in off }) throw ProviderDown("Görsel servisleri çalışmadı: ${errors.distinct().takeLast(4).joinToString("; ")}")
         throw Exception(errors.lastOrNull() ?: "görsel üretilemedi")

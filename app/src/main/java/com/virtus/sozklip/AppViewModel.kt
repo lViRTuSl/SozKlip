@@ -39,7 +39,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
     fun toggle(pr: Provider, on: Boolean) { prefs.setOn(pr, on); if (on) prefs.clearExhausted(pr); quotaTick++ }
     private fun saveToProject(name: String, bytes: ByteArray, mime: String) = ProjectStore.save(ctx, songTitle, name, bytes, mime)
-    private val images = ImageGen(ai, prefs)
+    private val images = ImageGen(ai, prefs) { notice = it }
     private val work = File(app.filesDir, "work").apply { mkdirs() }
 
     var screen by mutableStateOf(Screen.HOME)
@@ -59,6 +59,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var outputUri by mutableStateOf<Uri?>(null)
     var social by mutableStateOf<String?>(null)
     var engineInfo by mutableStateOf("")
+    /** Bir servis hata verip sıradakine geçildiğinde kısa bilgi. */
+    var notice by mutableStateOf<String?>(null)
 
     private var lines: List<LyricLine> = emptyList()
     private var analysis: AudioTools.Analysis? = null
@@ -73,8 +75,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Etkin metin sağlayıcılarını sırayla dener. */
     private suspend fun askText(prompt: String, json: Boolean = true): Pair<String, String> {
         var last: Exception? = null
+        var failed: String? = null
         for (pr in prefs.active(Kind.TEXT)) {
-            try { return ai.text(pr, prompt, json) to pr.name } catch (e: CancellationException) { throw e } catch (e: Exception) { last = e }
+            failed?.let { notice = "$it; ${pr.name} kullanılıyor" }
+            try { return ai.text(pr, prompt, json) to pr.name } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                last = e; failed = "${pr.name} hata verdi (${e.message?.take(60)})"
+            }
         }
         throw last ?: Exception("etkin metin servisi yok")
     }
@@ -129,7 +135,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val an = analysis ?: run { error = "Önce MP3 seç"; return }
         job?.cancel()
         job = viewModelScope.launch {
-            busy = true; error = null; progress = 0f; screen = Screen.SCENES; scenes = emptyList(); engineInfo = ""
+            busy = true; error = null; progress = 0f; screen = Screen.SCENES; scenes = emptyList(); engineInfo = ""; notice = null
             try {
                 val cl = cloud()
                 val parsed = Lyrics.parse(lyricsText)

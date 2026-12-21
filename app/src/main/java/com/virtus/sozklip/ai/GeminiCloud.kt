@@ -16,7 +16,7 @@ class GeminiCloud(private val key: String, private val http: OkHttpClient) {
 
     suspend fun call(model: String, parts: JSONArray, json: Boolean = false, image: Boolean = false): JSONObject =
         withContext(Dispatchers.IO) {
-            val cfg = JSONObject().put("temperature", 0.9)
+            val cfg = JSONObject().put("temperature", 0.9).put("maxOutputTokens", 32768)
             if (json) cfg.put("responseMimeType", "application/json")
             if (image) cfg.put("responseModalities", JSONArray().put("TEXT").put("IMAGE"))
             val body = JSONObject()

@@ -31,13 +31,15 @@ class Prefs(ctx: Context) {
 
     /** Etkin, anahtarı tam ve kotası bitmemiş olanlar (sırayla). */
     fun active(kind: Kind): List<Provider> = Providers.all.filter { it.kind == kind && usable(it) && !exhausted(it) }
+        .sortedBy { if (recentFail(it)) 1 else 0 } // son 15 dakikada hata vereni sona al (en uygun olan önce)
+    fun recentFail(pr: Provider): Boolean = lastError(pr).isNotBlank() && System.currentTimeMillis() - p.getLong("ut_" + pr.id, 0) < 15 * 60_000
 
     // ---------- kullanım sayacı (uygulamanın kendi kaydı) ----------
     private fun today() = java.time.LocalDate.now(java.time.ZoneOffset.UTC).toString()
     fun usedToday(pr: Provider): Int = if (p.getString("ud_" + pr.id, "") == today()) p.getInt("uc_" + pr.id, 0) else 0
     fun countUse(pr: Provider) = p.edit().putString("ud_" + pr.id, today()).putInt("uc_" + pr.id, usedToday(pr) + 1).putString("ue_" + pr.id, "").apply()
     fun lastError(pr: Provider): String = p.getString("ue_" + pr.id, "") ?: ""
-    fun setError(pr: Provider, msg: String) = p.edit().putString("ue_" + pr.id, msg.take(160)).apply()
+    fun setError(pr: Provider, msg: String) = p.edit().putString("ue_" + pr.id, msg.take(160)).putLong("ut_" + pr.id, System.currentTimeMillis()).apply()
     fun exhausted(pr: Provider): Boolean = p.getLong("ux_" + pr.id, 0) > System.currentTimeMillis()
     fun exhaustedUntil(pr: Provider): Long = p.getLong("ux_" + pr.id, 0)
     /** Kota bitti: sağlayıcının günlük sıfırlanmasına kadar atlanır (Gemini: Pasifik gece yarısı ≈ 08:00 UTC, diğerleri 00:00 UTC). */

@@ -108,7 +108,7 @@ class CloudAi(private val http: OkHttpClient, private val prefs: Prefs) {
         val ratio = if (square) "1:1" else if (land) "16:9" else "9:16"
         return when (pr.id) {
             "cloudflare" -> jpost("https://api.cloudflare.com/client/v4/accounts/${prefs.extra(pr)}/ai/run/$model",
-                JSONObject().put("prompt", prompt.take(2000)).put("steps", 4).put("seed", seed), "Authorization" to "Bearer $key")
+                JSONObject().put("prompt", prompt.take(2000)).put("steps", 4), "Authorization" to "Bearer $key") // şema "seed" kabul etmiyor
                 .optJSONObject("result")?.optString("image").orEmpty().let { Base64.decode(it, Base64.DEFAULT) }
             "pollinations" -> {
                 val k = minOf(1.0, 1440.0 / maxOf(w, h))

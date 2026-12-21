@@ -171,6 +171,7 @@ fun ScenesScreen(vm: AppViewModel) {
             Column(Modifier.weight(1f)) {
                 Text("Sahneler (${vm.scenes.size})", fontWeight = FontWeight.Bold, fontSize = 20.sp)
                 if (vm.engineInfo.isNotEmpty()) Text(vm.engineInfo, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                vm.notice?.let { Text("ℹ $it", fontSize = 12.sp, color = MaterialTheme.colorScheme.tertiary, maxLines = 3) }
             }
         }
         if (!vm.busy && vm.scenes.any { it.status == SceneStatus.FAILED }) {

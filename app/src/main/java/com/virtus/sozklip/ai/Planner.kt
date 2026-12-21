@@ -107,13 +107,27 @@ $numbered
                                aspect: Aspect, lines: List<LyricLine>, scenes: List<Scene>): Plan =
         writeWithLlm({ cloud.text(model, it, json = true) }, title, style, extra, aspect, lines, scenes)
 
+    /** Uzun şarkılarda çıktı kesilmesin diye sahneleri 10'arlı parçalar halinde yazdırır; ilk parça hikâye kılavuzunu (bible) belirler. */
     suspend fun writeWithLlm(ask: suspend (String) -> String, title: String, style: String, extra: String,
                              aspect: Aspect, lines: List<LyricLine>, scenes: List<Scene>): Plan {
-        val prompt = planPrompt(title, style, extra, aspect, lines, scenes)
-        return parsePlan(ask(prompt), scenes, style, extra)
+        var bible = ""
+        val out = ArrayList<Scene>()
+        var firstErr: Exception? = null
+        for (chunk in scenes.chunked(10)) {
+            val part = try {
+                parsePlan(ask(planPrompt(title, style, extra, aspect, lines, chunk, bible)), chunk, style, extra)
+            } catch (e: Exception) {
+                if (firstErr == null) firstErr = e
+                Plan(bible, chunk.map { it.copy(prompt = fallbackPrompt(it, style, extra)) })
+            }
+            if (bible.isBlank()) bible = part.bible
+            out += part.scenes
+        }
+        if (out.all { it.prompt == fallbackPrompt(it, style, extra) }) throw firstErr ?: Exception("istem yazılamadı")
+        return Plan(bible, out)
     }
 
-    fun planPrompt(title: String, style: String, extra: String, aspect: Aspect, lines: List<LyricLine>, scenes: List<Scene>): String {
+    fun planPrompt(title: String, style: String, extra: String, aspect: Aspect, lines: List<LyricLine>, scenes: List<Scene>, bible: String = ""): String {
         val sceneList = scenes.joinToString("\n") {
             "#${it.id} ${it.startMs / 1000.0}-${it.endMs / 1000.0}s: ${it.lyrics.ifEmpty { "(instrumental)" }}"
         }
@@ -131,7 +145,7 @@ Scenes to direct:
 $sceneList
 
 Tasks:
-1) "bible": one English paragraph (max 110 words; describe faces, age, hair, wardrobe precisely) fixing the main character(s) look and wardrobe, setting, era, color palette and lighting so all images stay consistent. Base it on the song's meaning.
+${if (bible.isNotBlank()) "The bible is already fixed; return it unchanged as \"bible\": $bible\n" else ""}1) "bible": one English paragraph (max 110 words; describe faces, age, hair, wardrobe precisely) fixing the main character(s) look and wardrobe, setting, era, color palette and lighting so all images stay consistent. Base it on the song's meaning.
 2) For EVERY scene id above write one detailed English image prompt (80-120 words) following the CORE RULE and all rules above,
    continuing the story from the previous scene (same characters, wardrobe and palette from the bible), plus a camera move from: zoom_in, zoom_out, pan_left, pan_right, pan_up, pan_down (match the energy).
 Return ONLY JSON: {"bible":"...","scenes":[{"i":0,"prompt":"...","motion":"zoom_in"}]}
@@ -139,18 +153,31 @@ Return ONLY JSON: {"bible":"...","scenes":[{"i":0,"prompt":"...","motion":"zoom_
         return prompt
     }
 
+    /** JSON bozuk ya da kesik gelse bile tamamlanmış sahneleri kurtarır. */
     private fun parsePlan(raw: String, scenes: List<Scene>, style: String, extra: String): Plan {
-        val o = JSONObject(GeminiCloud.cleanJson(raw))
-        val bible = o.optString("bible")
-        val arr = o.optJSONArray("scenes") ?: JSONArray()
-        val byId = HashMap<Int, JSONObject>()
-        for (k in 0 until arr.length()) arr.getJSONObject(k).let { byId[it.optInt("i", k)] = it }
+        val byId = HashMap<Int, Pair<String, String>>()
+        var bible = ""
+        try {
+            val o = JSONObject(GeminiCloud.cleanJson(raw))
+            bible = o.optString("bible")
+            val arr = o.optJSONArray("scenes") ?: JSONArray()
+            for (k in 0 until arr.length()) arr.getJSONObject(k).let { byId[it.optInt("i", k)] = it.optString("prompt") to it.optString("motion") }
+        } catch (e: Exception) {
+            val str = "\"((?:\\\\.|[^\"\\\\])*)\""
+            Regex("\"bible\"\\s*:\\s*$str").find(raw)?.let { bible = unesc(it.groupValues[1]) }
+            Regex("\\{\\s*\"i\"\\s*:\\s*(\\d+)\\s*,\\s*\"prompt\"\\s*:\\s*$str(?:\\s*,\\s*\"motion\"\\s*:\\s*\"(\\w+)\")?").findAll(raw).forEach {
+                byId[it.groupValues[1].toInt()] = unesc(it.groupValues[2]) to it.groupValues[3]
+            }
+            if (byId.isEmpty()) throw e
+        }
         return Plan(bible, scenes.map { sc ->
             val j = byId[sc.id]
-            if (j == null) sc.copy(prompt = fallbackPrompt(sc, style, extra))
-            else sc.copy(prompt = j.optString("prompt").ifBlank { fallbackPrompt(sc, style, extra) }, motion = Motion.parse(j.optString("motion")))
+            if (j == null || j.first.isBlank()) sc.copy(prompt = fallbackPrompt(sc, style, extra))
+            else sc.copy(prompt = j.first, motion = Motion.parse(j.second))
         })
     }
+
+    private fun unesc(s: String) = runCatching { JSONObject("{\"v\":\"$s\"}").getString("v") }.getOrDefault(s)
 
     fun fallbackPrompt(sc: Scene, style: String, extra: String): String =
         "cinematic music video still, ${shots[sc.id % shots.size]}, a person in a deeply emotional moment, expressive face and body language, " +
