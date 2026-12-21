@@ -151,10 +151,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     useNano -> Planner.writeWithNano(songTitle, style, extraPrompt, lines, sc) { i -> progress = i / sc.size.toFloat() }
                         .also { engineInfo += " · Metin: Gemini Nano" }
-                    cl != null -> try {
-                        Planner.writeWithCloud(cl, prefs.textModel, songTitle, style, extraPrompt, aspect, lines, sc).also { engineInfo += " · Metin: Gemini API" }
-                    } catch (e: Exception) {
-                        engineInfo += " · Metin: yedek"; Planner.Plan("", sc.map { it.copy(prompt = Planner.fallbackPrompt(it, style, extraPrompt)) })
+                    cl != null || prefs.groqKey.isNotBlank() -> {
+                        val groq = prefs.groqKey.takeIf { it.isNotBlank() }?.let { GroqClient(it, http) }
+                        try {
+                            Planner.writeWithCloud(cl!!, prefs.textModel, songTitle, style, extraPrompt, aspect, lines, sc).also { engineInfo += " · Metin: Gemini API" }
+                        } catch (e: Exception) {
+                            try {
+                                Planner.writeWithLlm({ groq!!.chat(it) }, songTitle, style, extraPrompt, aspect, lines, sc).also { engineInfo += " · Metin: Groq" }
+                            } catch (e2: Exception) {
+                                engineInfo += " · Metin: yedek"; Planner.Plan("", sc.map { it.copy(prompt = Planner.fallbackPrompt(it, style, extraPrompt)) })
+                            }
+                        }
                     }
                     else -> Planner.Plan("", sc.map { it.copy(prompt = Planner.fallbackPrompt(it, style, extraPrompt)) }).also { engineInfo += " · Metin: yedek" }
                 }

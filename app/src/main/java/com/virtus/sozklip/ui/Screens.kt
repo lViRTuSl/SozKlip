@@ -289,6 +289,7 @@ fun SettingsDialog(vm: AppViewModel, onClose: () -> Unit) {
     var cfA by remember { mutableStateOf(vm.prefs.cfAccount) }
     var cfT by remember { mutableStateOf(vm.prefs.cfToken) }
     var pk by remember { mutableStateOf(vm.prefs.pollKey) }
+    var gk by remember { mutableStateOf(vm.prefs.groqKey) }
     var loc by remember { mutableStateOf(vm.prefs.localImages) }
     AlertDialog(onDismissRequest = onClose, title = { Text("Ayarlar") },
         text = {
@@ -306,6 +307,10 @@ fun SettingsDialog(vm: AppViewModel, onClose: () -> Unit) {
                 }
                 TextButton({ vm.checkNano() }) { Text("Nano'yu kontrol et / indir") }
                 OutlinedTextField(tm, { tm = it }, label = { Text("Metin modeli") }, singleLine = true)
+                OutlinedTextField(gk, { gk = it }, label = { Text("Groq API anahtarı (yedek, isteğe bağlı)") }, singleLine = true,
+                    visualTransformation = PasswordVisualTransformation())
+                Text("Gemini çalışmazsa sahneleri Groq yazar. Ücretsiz anahtar: console.groq.com → API Keys.", fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(im, { im = it }, label = { Text("Görsel modeli (Nano Banana)") }, singleLine = true)
                 Text("Bu telefonda üret (internetsiz)", fontWeight = FontWeight.Bold)
                 Text("SD-Turbo modeli telefona bir kez indirilir; görseller tamamen cihazda üretilir (512 px, sahne başı ~20-60 sn).",
@@ -321,7 +326,7 @@ fun SettingsDialog(vm: AppViewModel, onClose: () -> Unit) {
                     Switch(loc, { loc = it }, enabled = vm.localGen.ready)
                 }
                 Text("Ücretsiz görsel servisleri (sırayla denenir)", fontWeight = FontWeight.Bold)
-                Text("Cloudflare (önerilen): dash.cloudflare.com → ücretsiz hesap → AI → Workers AI → Use REST API. Günlük ücretsiz kota yüzlerce görsel.",
+                Text("Cloudflare (önerilen): dash.cloudflare.com → ücretsiz hesap → AI → Workers AI → Use REST API. Günlük ücretsiz kota yaklaşık 170 görsel.",
                     fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 OutlinedTextField(cfA, { cfA = it }, label = { Text("Cloudflare Account ID") }, singleLine = true)
                 OutlinedTextField(cfT, { cfT = it }, label = { Text("Cloudflare API Token") }, singleLine = true,
@@ -332,6 +337,6 @@ fun SettingsDialog(vm: AppViewModel, onClose: () -> Unit) {
                     visualTransformation = PasswordVisualTransformation())
             }
         },
-        confirmButton = { TextButton({ vm.prefs.apiKey = key; vm.prefs.textModel = tm; vm.prefs.imageModel = im; vm.prefs.preferNano = nano; vm.prefs.cfAccount = cfA; vm.prefs.cfToken = cfT; vm.prefs.pollKey = pk; vm.prefs.localImages = loc && vm.localGen.ready; onClose() }) { Text("Kaydet") } },
+        confirmButton = { TextButton({ vm.prefs.apiKey = key; vm.prefs.textModel = tm; vm.prefs.imageModel = im; vm.prefs.preferNano = nano; vm.prefs.cfAccount = cfA; vm.prefs.cfToken = cfT; vm.prefs.pollKey = pk; vm.prefs.groqKey = gk; vm.prefs.localImages = loc && vm.localGen.ready; onClose() }) { Text("Kaydet") } },
         dismissButton = { TextButton(onClose) { Text("Kapat") } })
 }

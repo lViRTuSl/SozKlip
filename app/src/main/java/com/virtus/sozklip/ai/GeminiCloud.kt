@@ -41,7 +41,10 @@ class GeminiCloud(private val key: String, private val http: OkHttpClient) {
                 .put("data", Base64.encodeToString(audio, Base64.NO_WRAP)))
         )
         parts.put(JSONObject().put("text", prompt))
-        val resp = call(model, parts, json)
+        val resp = try { call(model, parts, json) } catch (e: GeminiException) {
+            // eski model adı kaldırıldıysa güncel Flash takma adıyla bir kez daha dene
+            if (e.code == 404 && model != "gemini-flash-latest") call("gemini-flash-latest", parts, json) else throw e
+        }
         return partsOf(resp).let { p -> (0 until p.length()).mapNotNull { p.getJSONObject(it).optString("text").ifEmpty { null } }.joinToString("") }
     }
 

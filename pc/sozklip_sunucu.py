@@ -12,7 +12,7 @@ import ctypes, csv, io, json, os, re, secrets, shutil, socket, subprocess, sys, 
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
-VERSION = "0.4.7"
+VERSION = "0.5.0"
 PORT, UDP_PORT, AGENT_PORT = 8765, 8766, 8767
 COMFY, LMS = "http://127.0.0.1:8188", "http://127.0.0.1:1234"
 COMFY_PORTS = (8188, 8000, 8001, 8189)  # portable: 8188, ComfyUI Desktop: 8000

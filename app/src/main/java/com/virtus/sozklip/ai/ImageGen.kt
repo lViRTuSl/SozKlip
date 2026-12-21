@@ -19,7 +19,7 @@ import java.net.URLEncoder
 class ProviderDown(msg: String) : Exception(msg)
 
 /**
- * Görsel kaynakları sırasıyla: Gemini Nano Banana → Cloudflare Workers AI (FLUX) → Pollinations (yeni) → Pollinations (eski).
+ * Görsel kaynakları sırasıyla: Cloudflare Workers AI (FLUX) → Pollinations (yeni) → Pollinations (eski) → Gemini Nano Banana.
  * Ağ hatası (DNS vb.) olan kaynak o oturumda atlanır; hepsi düşerse hızlıca net hata verir, beklemez.
  */
 class ImageGen(private val http: OkHttpClient, private val localGen: LocalDiffusion) {
@@ -43,16 +43,19 @@ class ImageGen(private val http: OkHttpClient, private val localGen: LocalDiffus
             catch (t: Throwable) { off += "Telefon"; localErr = t.message ?: t.javaClass.simpleName }
         }
         val providers = buildList<Pair<String, suspend () -> ByteArray>> {
-            if (cloud != null) add("Nano Banana" to { cloud.image(imageModel, "Generate an image: $prompt") })
+            // sıra: Cloudflare FLUX (günlük ücretsiz kota) → Pollinations (anahtarsız) → Nano Banana (ücretsiz kotası yok, en son)
             if (cfAccount.isNotBlank() && cfToken.isNotBlank()) add("Cloudflare FLUX" to { cloudflare(prompt, seed) })
             add("Pollinations" to { pollinations("https://gen.pollinations.ai/image/", prompt, w, h, seed, pollKey) })
             add("Pollinations (eski)" to { pollinations("https://image.pollinations.ai/prompt/", prompt, w, h, seed, "") })
+            if (cloud != null) add("Nano Banana" to { cloud.image(imageModel, "Generate an image: $prompt") })
         }
         val errors = mutableListOf<String>()
         for ((name, call) in providers) {
             if (name in off) continue
             for (attempt in 0 until 3) {
-                val wait = lastCall + 3000 - System.currentTimeMillis(); if (wait > 0) delay(wait)
+                // Pollinations anahtarsız kullanımda istekler arası ~15 sn ister
+                val gap = if (name.startsWith("Pollinations") && pollKey.isBlank()) 16000 else 3000
+                val wait = lastCall + gap - System.currentTimeMillis(); if (wait > 0) delay(wait)
                 lastCall = System.currentTimeMillis()
                 try {
                     val b = call()
@@ -65,6 +68,7 @@ class ImageGen(private val http: OkHttpClient, private val localGen: LocalDiffus
                 } catch (e: HttpCode) {
                     errors += "$name: HTTP ${e.code}${if (e.body.isNotBlank()) " (${e.body})" else ""}"
                     if (e.code == 401 || e.code == 403 || e.code == 404 || e.code == 402) { off += name; break }
+                    if (e.code == 429 && name.startsWith("Cloudflare")) { off += name; break } // günlük kota bitti: sıradakine geç
                     delay(8000L shl attempt) // 429 / 5xx: artan bekleme
                 } catch (e: IOException) { // DNS, bağlantı, zaman aşımı: tekrar dene
                     errors += "$name: ${e.javaClass.simpleName}"
@@ -88,7 +92,7 @@ class ImageGen(private val http: OkHttpClient, private val localGen: LocalDiffus
     }
 
     private suspend fun cloudflare(prompt: String, seed: Int): ByteArray = withContext(Dispatchers.IO) {
-        val body = JSONObject().put("prompt", prompt.take(2000)).put("steps", 6).put("seed", seed)
+        val body = JSONObject().put("prompt", prompt.take(2000)).put("steps", 4).put("seed", seed)
         val req = Request.Builder()
             .url("https://api.cloudflare.com/client/v4/accounts/${cfAccount.trim()}/ai/run/@cf/black-forest-labs/flux-1-schnell")
             .header("Authorization", "Bearer ${cfToken.trim()}")

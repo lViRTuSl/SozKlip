@@ -28,8 +28,13 @@ class Prefs(ctx: Context) {
     var pcHost: String
         get() = p.getString("pcHost", "") ?: ""
         set(v) = p.edit().putString("pcHost", v.trim()).apply()
+    var groqKey: String
+        get() = p.getString("groqKey", "") ?: ""
+        set(v) = p.edit().putString("groqKey", v.trim()).apply()
+    // 2026-12-21: varsayılan bulut akışı; bilgisayar isteğe bağlı (bir kez kapatılır)
     var usePc: Boolean
-        get() = p.getBoolean("usePc", true)
+        get() = if (!p.getBoolean("cloudDefault1", false)) { p.edit().putBoolean("cloudDefault1", true).putBoolean("usePc", false).apply(); false }
+                else p.getBoolean("usePc", false)
         set(v) = p.edit().putBoolean("usePc", v).apply()
     var llmModel: String
         get() = p.getString("llmModel", "") ?: ""
