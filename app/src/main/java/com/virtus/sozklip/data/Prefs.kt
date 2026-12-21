@@ -4,48 +4,30 @@ import android.content.Context
 
 class Prefs(ctx: Context) {
     private val p = ctx.getSharedPreferences("sozklip", Context.MODE_PRIVATE)
-    var apiKey: String
-        get() = p.getString("apiKey", "") ?: ""
-        set(v) = p.edit().putString("apiKey", v.trim()).apply()
-    var textModel: String
-        get() = p.getString("textModel", "gemini-2.5-flash") ?: "gemini-2.5-flash"
-        set(v) = p.edit().putString("textModel", v.trim()).apply()
-    var imageModel: String
-        get() = p.getString("imageModel", "gemini-2.5-flash-image") ?: "gemini-2.5-flash-image"
-        set(v) = p.edit().putString("imageModel", v.trim()).apply()
-    var cfAccount: String
-        get() = p.getString("cfAccount", "") ?: ""
-        set(v) = p.edit().putString("cfAccount", v.trim()).apply()
-    var cfToken: String
-        get() = p.getString("cfToken", "") ?: ""
-        set(v) = p.edit().putString("cfToken", v.trim()).apply()
-    var pollKey: String
-        get() = p.getString("pollKey", "") ?: ""
-        set(v) = p.edit().putString("pollKey", v.trim()).apply()
-    var localImages: Boolean
-        get() = p.getBoolean("localImages", false)
-        set(v) = p.edit().putBoolean("localImages", v).apply()
-    var pcHost: String
-        get() = p.getString("pcHost", "") ?: ""
-        set(v) = p.edit().putString("pcHost", v.trim()).apply()
-    var groqKey: String
-        get() = p.getString("groqKey", "") ?: ""
-        set(v) = p.edit().putString("groqKey", v.trim()).apply()
-    // 2026-12-21: varsayılan bulut akışı; bilgisayar isteğe bağlı (bir kez kapatılır)
-    var usePc: Boolean
-        get() = if (!p.getBoolean("cloudDefault1", false)) { p.edit().putBoolean("cloudDefault1", true).putBoolean("usePc", false).apply(); false }
-                else p.getBoolean("usePc", false)
-        set(v) = p.edit().putBoolean("usePc", v).apply()
-    var llmModel: String
-        get() = p.getString("llmModel", "") ?: ""
-        set(v) = p.edit().putString("llmModel", v).apply()
-    var pcVideo: Boolean
-        get() = p.getBoolean("pcVideo", false)
-        set(v) = p.edit().putBoolean("pcVideo", v).apply()
-    var jobSeen: String
-        get() = p.getString("jobSeen", "{}") ?: "{}"
-        set(v) = p.edit().putString("jobSeen", v).apply()
-    var preferNano: Boolean
-        get() = p.getBoolean("preferNano", true)
-        set(v) = p.edit().putBoolean("preferNano", v).apply()
+
+    init { // eski sürümlerdeki anahtarları yeni sağlayıcı alanlarına taşı (bir kez)
+        if (!p.getBoolean("migrated6", false)) {
+            val e = p.edit()
+            fun mv(old: String, new: String) { p.getString(old, null)?.takeIf { it.isNotBlank() }?.let { e.putString(new, it) } }
+            mv("apiKey", "k_gemini"); mv("groqKey", "k_groq"); mv("cfToken", "k_cloudflare"); mv("cfAccount", "x_cloudflare"); mv("pollKey", "k_pollinations")
+            listOf("usePc", "pcHost", "pcVideo", "llmModel", "jobSeen", "localImages", "preferNano", "cloudDefault1", "apiKey", "groqKey",
+                "cfToken", "cfAccount", "pollKey", "textModel", "imageModel").forEach { e.remove(it) }
+            e.putBoolean("migrated6", true).apply()
+        }
+    }
+
+    fun key(pr: Provider): String = p.getString("k_" + (pr.keyFrom ?: pr.id), "") ?: ""
+    fun setKey(pr: Provider, v: String) = p.edit().putString("k_" + (pr.keyFrom ?: pr.id), v.trim()).apply()
+    fun extra(pr: Provider): String = p.getString("x_" + pr.id, "") ?: ""
+    fun setExtra(pr: Provider, v: String) = p.edit().putString("x_" + pr.id, v.trim()).apply()
+    fun model(pr: Provider): String = (p.getString("m_" + pr.id, "") ?: "").ifBlank { pr.defModel }
+    fun setModel(pr: Provider, v: String) = p.edit().putString("m_" + pr.id, v.trim()).apply()
+    fun on(pr: Provider): Boolean = p.getBoolean("on_" + pr.id, pr.defOn)
+    fun setOn(pr: Provider, v: Boolean) = p.edit().putBoolean("on_" + pr.id, v).apply()
+
+    /** Etkin ve gerekli anahtarları girilmiş mi? */
+    fun usable(pr: Provider): Boolean =
+        on(pr) && (!pr.needsKey || key(pr).isNotBlank()) && (pr.extraLabel == null || extra(pr).isNotBlank())
+
+    fun active(kind: Kind): List<Provider> = Providers.all.filter { it.kind == kind && usable(it) }
 }

@@ -135,10 +135,10 @@ class VideoRenderer(
         cache.put(i, b); return b
     }
 
-    /** Wan klibi varsa: 16 fps kareleri ileri-geri oynatarak sahne süresini doldurur. */
+    /** AI video klibi varsa: 16 fps kareleri ileri-geri oynatarak sahne süresini doldurur. */
     private fun videoFrame(i: Int, t: Long): Bitmap? {
         val dir = scenes[i].framesDir ?: return null
-        val list = frameLists.getOrPut(i) { File(dir).listFiles()?.filter { it.extension == "png" }?.sortedBy { it.name } ?: emptyList() }
+        val list = frameLists.getOrPut(i) { File(dir).listFiles()?.filter { it.extension == "png" || it.extension == "jpg" }?.sortedBy { it.name } ?: emptyList() }
         if (list.size < 2) return null
         val local = (t - scenes[i].startMs + xfadeMs / 2).coerceAtLeast(0)
         val n = list.size; val period = 2 * (n - 1)

@@ -56,8 +56,6 @@ fun App(vm: AppViewModel) {
                 Screen.HOME -> HomeScreen(vm) { settings = true }
                 Screen.SCENES -> ScenesScreen(vm)
                 Screen.EXPORT -> ExportScreen(vm)
-                Screen.PC -> PcScreen(vm)
-                Screen.JOBS -> JobsScreen(vm)
             }
         }
     }
@@ -111,8 +109,6 @@ fun HomeScreen(vm: AppViewModel, openSettings: () -> Unit) {
                 Text("SözKlip", fontSize = 34.sp, fontWeight = FontWeight.Black, color = Accent)
                 Text("Şarkından yapay zekâ ile klip", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            IconButton({ vm.screen = Screen.JOBS }) { Icon(Icons.Outlined.List, "İşler") }
-            IconButton({ vm.screen = Screen.PC }) { Icon(Icons.Outlined.Computer, "Bilgisayar") }
             IconButton(openSettings) { Icon(Icons.Outlined.Settings, "Ayarlar") }
         }
         Section("Şarkı", Icons.Filled.MusicNote) {
@@ -282,64 +278,50 @@ fun ExportScreen(vm: AppViewModel) {
 
 @Composable
 fun SettingsDialog(vm: AppViewModel, onClose: () -> Unit) {
-    var key by remember { mutableStateOf(vm.prefs.apiKey) }
-    var tm by remember { mutableStateOf(vm.prefs.textModel) }
-    var im by remember { mutableStateOf(vm.prefs.imageModel) }
-    var nano by remember { mutableStateOf(vm.prefs.preferNano) }
-    var cfA by remember { mutableStateOf(vm.prefs.cfAccount) }
-    var cfT by remember { mutableStateOf(vm.prefs.cfToken) }
-    var pk by remember { mutableStateOf(vm.prefs.pollKey) }
-    var gk by remember { mutableStateOf(vm.prefs.groqKey) }
-    var loc by remember { mutableStateOf(vm.prefs.localImages) }
-    AlertDialog(onDismissRequest = onClose, title = { Text("Ayarlar") },
+    AlertDialog(onDismissRequest = onClose, title = { Text("Yapay zekâ servisleri") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(key, { key = it }, label = { Text("Gemini API anahtarı (isteğe bağlı)") }, singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-                KeyHelp("https://aistudio.google.com/apikey", "Gemini anahtarı al",
-                    "1. Google hesabınla aç.\n2. \"Create API key\"e bas.\n3. Anahtarı kopyalayıp yukarıdaki alana yapıştır.\nÜcretsizdir; sözleri şarkıya zamanlar ve sahneleri yazar.")
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Önce cihazdaki Gemini Nano")
-                        Text(vm.nanoStatus, fontSize = 12.sp, color = Accent)
-                    }
-                    Switch(nano, { nano = it })
-                }
-                TextButton({ vm.checkNano() }) { Text("Nano'yu kontrol et / indir") }
-                OutlinedTextField(tm, { tm = it }, label = { Text("Metin modeli") }, singleLine = true)
-                OutlinedTextField(gk, { gk = it }, label = { Text("Groq API anahtarı (yedek, isteğe bağlı)") }, singleLine = true,
-                    visualTransformation = PasswordVisualTransformation())
-                KeyHelp("https://console.groq.com/keys", "Groq anahtarı al",
-                    "1. Ücretsiz Groq hesabı aç ya da giriş yap.\n2. \"Create API Key\"e bas, bir ad ver.\n3. Anahtar bir kez gösterilir: kopyalayıp yukarıya yapıştır.\nGemini çalışmazsa sahneleri Groq yazar.")
-                OutlinedTextField(im, { im = it }, label = { Text("Görsel modeli (Nano Banana)") }, singleLine = true)
-                Text("Bu telefonda üret (internetsiz)", fontWeight = FontWeight.Bold)
-                Text("SD-Turbo modeli telefona bir kez indirilir; görseller tamamen cihazda üretilir (512 px, sahne başı ~20-60 sn).",
+                Text("Etkin olanlar yukarıdan aşağı sırayla denenir; biri çalışmazsa sıradakine geçilir. Ücretsiz olanlar varsayılan olarak açık.",
                     fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(vm.localStatusText(), fontSize = 12.sp, color = Accent)
-                if (vm.localProgress >= 0f) LinearProgressIndicator(progress = { vm.localProgress }, modifier = Modifier.fillMaxWidth())
-                Row {
-                    TextButton({ vm.downloadModel() }) { Text(if (vm.localProgress >= 0f) "Durdur" else if (vm.localGen.ready) "Yeniden indir" else "Modeli indir") }
-                    if (vm.localGen.ready && vm.localProgress < 0f) TextButton({ vm.deleteModel(); loc = false }) { Text("Sil") }
+                com.virtus.sozklip.data.Kind.values().forEach { kind ->
+                    Text(kind.title, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Accent)
+                    com.virtus.sozklip.data.Providers.all.filter { it.kind == kind }.forEach { ProviderCard(vm, it) }
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Görselleri bu telefonda üret", Modifier.weight(1f))
-                    Switch(loc, { loc = it }, enabled = vm.localGen.ready)
-                }
-                Text("Ücretsiz görsel servisleri (sırayla denenir)", fontWeight = FontWeight.Bold)
-                Text("Cloudflare (önerilen): günde yaklaşık 170 ücretsiz görsel, kart gerekmez.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedTextField(cfA, { cfA = it }, label = { Text("Cloudflare Account ID") }, singleLine = true)
-                OutlinedTextField(cfT, { cfT = it }, label = { Text("Cloudflare API Token") }, singleLine = true,
-                    visualTransformation = PasswordVisualTransformation())
-                KeyHelp("https://dash.cloudflare.com/sign-up/workers-and-pages", "Cloudflare hesabı ve anahtar",
-                    "1. Ücretsiz Cloudflare hesabı aç ya da giriş yap.\n2. Sol menüde AI > Workers AI'yi aç.\n3. \"Use REST API\"ye bas.\n4. \"Account ID\" değerini kopyalayıp Account ID alanına yapıştır.\n5. \"Create a Workers AI API Token\" > \"Create API Token\" > \"Copy API Token\"; bunu Token alanına yapıştır.")
-                KeyHelp("https://enter.pollinations.ai", "Pollinations anahtarı al",
-                    "İsteğe bağlı: anahtarsız da çalışır (15 sn'de bir görsel). Anahtar için sayfada giriş yapıp anahtar oluştur ve aşağıya yapıştır; görseller daha hızlı gelir.")
-                OutlinedTextField(pk, { pk = it }, label = { Text("Pollinations anahtarı") }, singleLine = true,
-                    visualTransformation = PasswordVisualTransformation())
             }
         },
-        confirmButton = { TextButton({ vm.prefs.apiKey = key; vm.prefs.textModel = tm; vm.prefs.imageModel = im; vm.prefs.preferNano = nano; vm.prefs.cfAccount = cfA; vm.prefs.cfToken = cfT; vm.prefs.pollKey = pk; vm.prefs.groqKey = gk; vm.prefs.localImages = loc && vm.localGen.ready; onClose() }) { Text("Kaydet") } },
-        dismissButton = { TextButton(onClose) { Text("Kapat") } })
+        confirmButton = { TextButton(onClose) { Text("Tamam") } })
+}
+
+@Composable
+private fun ProviderCard(vm: AppViewModel, pr: com.virtus.sozklip.data.Provider) {
+    val prefs = vm.prefs
+    var on by remember { mutableStateOf(prefs.on(pr)) }
+    var key by remember { mutableStateOf(prefs.key(pr)) }
+    var extra by remember { mutableStateOf(prefs.extra(pr)) }
+    var model by remember { mutableStateOf(prefs.model(pr)) }
+    var open by remember { mutableStateOf(false) }
+    val ready = on && (!pr.needsKey || key.isNotBlank()) && (pr.extraLabel == null || extra.isNotBlank())
+    Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).clickable { open = !open }) {
+                    Text(pr.name, fontWeight = FontWeight.SemiBold)
+                    Text(pr.price + when { !on -> " · kapalı"; ready -> " · hazır"; else -> " · anahtar gerekli" }, fontSize = 12.sp,
+                        color = if (ready) Accent else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(on, { on = it; prefs.setOn(pr, it); if (it) open = true })
+            }
+            if (open || (on && !ready)) {
+                if (pr.keyFrom == null) {
+                    OutlinedTextField(key, { key = it; prefs.setKey(pr, it) }, label = { Text(if (pr.needsKey) "API anahtarı" else "API anahtarı (isteğe bağlı)") },
+                        singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
+                }
+                pr.extraLabel?.let { l -> OutlinedTextField(extra, { extra = it; prefs.setExtra(pr, it) }, label = { Text(l) }, singleLine = true, modifier = Modifier.fillMaxWidth()) }
+                OutlinedTextField(model, { model = it; prefs.setModel(pr, it.ifBlank { pr.defModel }) }, label = { Text("Model") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                KeyHelp(pr.url, "Anahtar sayfasını aç", pr.steps)
+            }
+        }
+    }
 }
 
 @Composable

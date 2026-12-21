@@ -11,8 +11,8 @@ android {
         applicationId = "com.virtus.sozklip"
         minSdk = 26
         targetSdk = 35
-        versionCode = 24
-        versionName = "0.5.1"
+        versionCode = 25
+        versionName = "0.6.0"
     }
     signingConfigs {
         create("fixed") {
@@ -52,6 +52,4 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    implementation("com.google.mlkit:genai-prompt:1.0.0")
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
 }

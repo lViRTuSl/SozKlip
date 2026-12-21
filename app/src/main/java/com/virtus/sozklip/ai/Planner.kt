@@ -145,26 +145,6 @@ Return ONLY JSON: {"bible":"...","scenes":[{"i":0,"prompt":"...","motion":"zoom_
         })
     }
 
-    suspend fun writeWithNano(title: String, style: String, extra: String, lines: List<LyricLine>, scenes: List<Scene>,
-                              onProgress: (Int) -> Unit): Plan {
-        val lyr = lines.joinToString(" / ") { it.text }.take(1500)
-        val bible = NanoEngine.ask("""
-You are a music video director. Read these song lyrics, understand their meaning and emotion, and describe in ONE English paragraph (max 60 words) the main character's appearance and clothes, the setting, color palette and lighting for a consistent music video.
-${if (extra.isNotBlank()) "Must include: $extra." else ""} Style: $style. Song: "$title". Lyrics: $lyr
-Output only the paragraph.""".trimIndent()) ?: ""
-        val out = scenes.mapIndexed { i, sc ->
-            onProgress(i)
-            val shot = shots[i % shots.size]
-            val p = NanoEngine.ask("""
-$DIRECTOR_RULES
-Story consistency notes: $bible
-Lyrics for this moment: "${sc.lyrics.ifEmpty { "(instrumental, carry the mood)" }}"
-Write ONE English image prompt (max 55 words), $shot, following the CORE RULE. Output only the prompt.""".trimIndent())
-            sc.copy(prompt = p?.lines()?.firstOrNull { it.isNotBlank() }?.trim('"', ' ') ?: fallbackPrompt(sc, style, extra))
-        }
-        return Plan(bible, out)
-    }
-
     fun fallbackPrompt(sc: Scene, style: String, extra: String): String =
         "emotional music video scene, ${shots[sc.id % shots.size]}, mood of the lyrics: \"${sc.lyrics.ifEmpty { "instrumental, atmospheric" }}\"" +
             (if (extra.isNotBlank()) ", $extra" else "")
@@ -175,7 +155,7 @@ Write ONE English image prompt (max 55 words), $shot, following the CORE RULE. O
             "single frame, no text, no letters, no watermark")
             .filter { it.isNotBlank() }.joinToString(". ")
 
-    suspend fun socialText(cloud: GeminiCloud?, model: String, title: String, lines: List<LyricLine>): String? {
+    suspend fun socialText(ask: suspend (String) -> String, title: String, lines: List<LyricLine>): String? {
         val p = """
 Bir müzik klibi için YouTube, TikTok ve Instagram'da paylaşım metni yaz (Türkçe).
 Şarkı: "$title". Sözler: ${lines.joinToString(" / ") { it.text }.take(1200)}
@@ -184,6 +164,6 @@ Başlık: (en fazla 70 karakter, merak uyandıran)
 Açıklama: (2-3 cümle, duygusal)
 Etiketler: (12 hashtag, Türkçe ve İngilizce karışık)
 """.trimIndent()
-        return if (cloud != null) runCatching { cloud.text(model, p) }.getOrNull() else NanoEngine.ask(p)
+        return runCatching { ask(p) }.getOrNull()
     }
 }
