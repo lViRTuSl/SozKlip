@@ -62,4 +62,6 @@ object Providers {
             "fal-ai/wan/v2.2-5b/image-to-video", keyFrom = "fal"),
     )
     fun byId(id: String) = all.first { it.id == id }
+    /** Karaoke zamanlaması (Groq Whisper): Groq anahtarını kullanır ama sayacı/kota işareti ayrıdır, metin yazımını engellemez. */
+    val whisper: Provider get() = byId("groq").copy(id = "groq_whisper", name = "Groq Whisper", keyFrom = "groq")
 }

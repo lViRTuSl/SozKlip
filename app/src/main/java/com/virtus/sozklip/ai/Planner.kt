@@ -33,7 +33,7 @@ Example: "my heart is broken" -> NOT a drawing of a broken heart, BUT a lonely, 
   and one subtle symbolic visual detail that deepens the emotion.
 """
 
-    private val shots = listOf("wide establishing shot", "medium shot", "intimate close-up", "detail shot", "silhouette shot", "low-angle shot")
+    private val shots = listOf("wide establishing shot", "medium-wide shot", "medium shot with full head in frame", "detail shot of hands", "silhouette shot", "low-angle wide shot")
 
     // ---------- zamanlama ----------
     suspend fun alignWithCloud(cloud: GeminiCloud, model: String, audio: ByteArray, lines: List<LyricLine>, durationMs: Long): List<LyricLine> {
@@ -184,12 +184,19 @@ Return ONLY JSON: {"bible":"...","scenes":[{"i":0,"prompt":"...","motion":"zoom_
         "cinematic music video still, ${shots[sc.id % shots.size]}, a person in a deeply emotional moment, expressive face and body language, " +
             "atmospheric light and haze, rich color grading, evocative environment" + (if (extra.isNotBlank()) ", $extra" else "")
 
-    /** Görsel modeline gidecek son prompt. */
-    fun finalPrompt(sc: Scene, bible: String, style: String, aspect: Aspect): String =
-        listOf(clean(bible).take(600), clean(sc.prompt), "Style: $style", aspect.composition,
-            "medium-wide shot, full head and body of the character inside the central area of the frame with clear headroom, vast atmospheric landscape around, centered subject, nothing important near the top or bottom edges",
-            "pure photographic image with no typography, no lettering, no captions, no subtitles, no watermark, no logo")
-            .filter { it.isNotBlank() }.joinToString(". ")
+    const val MAX_PROMPT = 1500
+    const val FRAMING = "medium-wide shot, full head and body of the character inside the central area of the frame with clear headroom, vast atmospheric landscape around, centered subject, nothing important near the top or bottom edges"
+    const val NO_TEXT = "pure photographic image with no typography, no lettering, no captions, no subtitles, no watermark, no logo"
+
+    /** Görsel modeline gidecek son prompt. En fazla [max] karakter; kesilirse yalnız hikâye kılavuzunun sonu kısalır,
+     *  kadraj ve "yazı yok" talimatları her zaman içeride kalır. */
+    fun finalPrompt(sc: Scene, bible: String, style: String, aspect: Aspect, max: Int = MAX_PROMPT): String {
+        val scene = clean(sc.prompt).take(700)
+        val tail = listOf(FRAMING, aspect.composition, "Style: " + style.take(160), NO_TEXT).filter { it.isNotBlank() }.joinToString(". ")
+        val room = max - scene.length - tail.length - 4
+        val b = clean(bible).let { if (it.length <= room) it else it.take(room.coerceAtLeast(0)).substringBeforeLast(' ') }
+        return listOf(scene, b, tail).filter { it.isNotBlank() }.joinToString(". ").take(max)
+    }
 
     /** Görsel modelinin resme yazı çizmesine yol açan tırnaklı söz parçalarını ve yazı çağrıştıran kelimeleri temizler. */
     fun clean(p: String): String = p

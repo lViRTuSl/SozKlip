@@ -32,6 +32,10 @@ class Prefs(ctx: Context) {
     /** Etkin, anahtarı tam ve kotası bitmemiş olanlar (sırayla). */
     fun active(kind: Kind): List<Provider> = Providers.all.filter { it.kind == kind && usable(it) && !exhausted(it) }
         .sortedBy { if (recentFail(it)) 1 else 0 } // son 15 dakikada hata vereni sona al (en uygun olan önce)
+    /** Etkin ama kısa süreli (≤5 dk) sınırda bekleyenler. */
+    fun coolingDown(kind: Kind): List<Provider> = Providers.all.filter {
+        it.kind == kind && usable(it) && exhausted(it) && exhaustedUntil(it) - System.currentTimeMillis() <= 300_000
+    }
     fun recentFail(pr: Provider): Boolean = lastError(pr).isNotBlank() && System.currentTimeMillis() - p.getLong("ut_" + pr.id, 0) < 15 * 60_000
 
     // ---------- kullanım sayacı (uygulamanın kendi kaydı) ----------
@@ -49,6 +53,8 @@ class Prefs(ctx: Context) {
         while (!reset.isAfter(now)) reset = reset.plusDays(1)
         p.edit().putLong("ux_" + pr.id, reset.toInstant().toEpochMilli()).apply()
     }
+    /** Dakikalık sınır: yalnız kısa süre atlanır. */
+    fun markCooldown(pr: Provider, ms: Long) = p.edit().putLong("ux_" + pr.id, System.currentTimeMillis() + ms).apply()
     fun clearExhausted(pr: Provider) = p.edit().remove("ux_" + pr.id).apply()
     fun remote(pr: Provider): String = p.getString("ur_" + pr.id, "") ?: ""
     fun setRemote(pr: Provider, v: String) = p.edit().putString("ur_" + pr.id, v).apply()

@@ -15,7 +15,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 
-class HttpError(val code: Int, val body: String) : Exception("HTTP $code${if (body.isNotBlank()) ": $body" else ""}")
+class HttpError(val code: Int, val body: String, val raw: String = body, val retryAfter: String? = null) : Exception("HTTP $code${if (body.isNotBlank()) ": $body" else ""}")
 
 /** Tüm bulut sağlayıcılarına tek kapıdan erişim (metin, görsel, video). */
 class CloudAi(private val http: OkHttpClient, private val prefs: Prefs) {
@@ -31,7 +31,7 @@ class CloudAi(private val http: OkHttpClient, private val prefs: Prefs) {
     private suspend fun exec(r: Request): ByteArray = withContext(Dispatchers.IO) {
         http.newCall(r).execute().use { res ->
             val b = res.body?.bytes() ?: ByteArray(0)
-            if (!res.isSuccessful) throw HttpError(res.code, errText(String(b)))
+            if (!res.isSuccessful) String(b).let { throw HttpError(res.code, errText(it), it.take(4000), res.header("Retry-After")) }
             b
         }
     }
@@ -54,11 +54,14 @@ class CloudAi(private val http: OkHttpClient, private val prefs: Prefs) {
         block().also { prefs.countUse(pr) }
     } catch (e: Exception) {
         val code = (e as? HttpError)?.code ?: (e as? GeminiException)?.code ?: 0
-        val m = (e.message ?: "").lowercase()
-        val quota = (code == 429 && pr.id != "pollinations") || code == 402 ||
-            (code in 400..499 && listOf("quota", "exceeded", "insufficient", "credit", "balance", "billing").any { it in m })
-        if (quota) prefs.markExhausted(pr)
-        prefs.setError(pr, (if (quota) "Kota/bakiye bitti: " else "") + (e.message ?: e.javaClass.simpleName))
+        val full = (e as? HttpError)?.raw ?: (e as? GeminiException)?.raw ?: (e.message ?: "")
+        val hit = Limits.classify(code, full)
+        when (hit) {
+            Limits.Hit.DAY -> prefs.markExhausted(pr)
+            Limits.Hit.SHORT -> prefs.markCooldown(pr, Limits.cooldownMs((e as? HttpError)?.retryAfter, full))
+            Limits.Hit.NONE -> {}
+        }
+        prefs.setError(pr, when (hit) { Limits.Hit.DAY -> "Kota/bakiye bitti: "; Limits.Hit.SHORT -> "Kısa süreli sınır: "; else -> "" } + (e.message ?: e.javaClass.simpleName))
         throw e
     }
 

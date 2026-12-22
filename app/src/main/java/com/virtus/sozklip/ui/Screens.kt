@@ -34,6 +34,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -49,6 +50,11 @@ import com.virtus.sozklip.data.*
 @Composable
 fun App(vm: AppViewModel) {
     var settings by remember { mutableStateOf(false) }
+    var leave by remember { mutableStateOf<Screen?>(null) }
+    // uzun iş sürerken ekran kapanmasın
+    val view = androidx.compose.ui.platform.LocalView.current
+    DisposableEffect(vm.busy) { view.keepScreenOn = vm.busy; onDispose { view.keepScreenOn = false } }
+    vm.goBack = { target -> if (vm.running) leave = target else vm.screen = target }
     Box(Modifier.fillMaxSize().background(BgGradient).systemBarsPadding()) {
         // koyu arka planda yazılar siyah kalmasın
         androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
@@ -59,9 +65,13 @@ fun App(vm: AppViewModel) {
             }
         }
     }
-    BackHandler(vm.screen != Screen.HOME) {
-        if (vm.busy) vm.cancel()
-        vm.screen = if (vm.screen == Screen.EXPORT) Screen.SCENES else Screen.HOME
+    BackHandler(vm.screen != Screen.HOME) { vm.goBack(if (vm.screen == Screen.EXPORT) Screen.SCENES else Screen.HOME) }
+    leave?.let { target ->
+        AlertDialog(onDismissRequest = { leave = null },
+            title = { Text("İş sürüyor") },
+            text = { Text("Durdurursan şu an üretilen sahne ya da video yarıda kalır. Hazır olan sahneler korunur.") },
+            confirmButton = { TextButton({ vm.cancel(); vm.screen = target; leave = null }) { Text("Durdur ve çık") } },
+            dismissButton = { TextButton({ leave = null }) { Text("Devam et") } })
     }
     if (settings) SettingsDialog(vm) { settings = false }
     vm.error?.let { msg ->
@@ -111,6 +121,12 @@ fun HomeScreen(vm: AppViewModel, openSettings: () -> Unit) {
             }
             IconButton(openSettings) { Icon(Icons.Outlined.Settings, "Ayarlar") }
         }
+        if (vm.canResume && !vm.busy) {
+            OutlinedButton({ vm.resume() }, Modifier.fillMaxWidth()) {
+                Icon(Icons.Filled.History, null); Spacer(Modifier.width(8.dp))
+                Text("Son projeye dön: ${vm.songTitle.ifBlank { "klip" }} (${vm.scenes.size} sahne)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
         AiStatusSection(vm, openSettings)
         Section("Şarkı", Icons.Filled.MusicNote) {
             if (vm.songName.isNotEmpty()) {
@@ -152,8 +168,10 @@ fun HomeScreen(vm: AppViewModel, openSettings: () -> Unit) {
             }
         }
         GradientButton("Klibi hazırla", enabled = vm.songDurationMs > 0 && !vm.busy, icon = Icons.Filled.AutoAwesome) { vm.buildScenes() }
-        Text("Gemini Nano cihazda, Gemini API anahtarın varsa bulutta çalışır. Görseller ücretsizdir.",
-            fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val est = remember(vm.songDurationMs, vm.quotaTick, vm.busy) { vm.estimate() }
+        est?.let { Text(it, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (vm.canResume) Text("Yeni klip hazırlamak son projenin sahnelerini siler (Download klasöründekiler kalır).",
+            fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(20.dp))
     }
 }
@@ -167,12 +185,13 @@ fun ScenesScreen(vm: AppViewModel) {
     }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton({ vm.cancel(); vm.screen = Screen.HOME }) { Icon(Icons.Filled.ArrowBack, "Geri") }
+            IconButton({ vm.goBack(Screen.HOME) }) { Icon(Icons.Filled.ArrowBack, "Geri") }
             Column(Modifier.weight(1f)) {
                 Text("Sahneler (${vm.scenes.size})", fontWeight = FontWeight.Bold, fontSize = 20.sp)
                 if (vm.engineInfo.isNotEmpty()) Text(vm.engineInfo, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
                 vm.notice?.let { Text("ℹ $it", fontSize = 12.sp, color = MaterialTheme.colorScheme.tertiary, maxLines = 3) }
             }
+            if (vm.busy) TextButton({ vm.goBack(Screen.SCENES) }) { Text("Durdur") }
         }
         if (!vm.busy && vm.scenes.any { it.status == SceneStatus.FAILED }) {
             OutlinedButton({ vm.retryFailed() }, Modifier.fillMaxWidth().padding(horizontal = 18.dp)) {
@@ -249,7 +268,7 @@ fun ExportScreen(vm: AppViewModel) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton({ vm.cancel(); vm.screen = Screen.SCENES }) { Icon(Icons.Filled.ArrowBack, "Geri") }
+            IconButton({ vm.goBack(Screen.SCENES) }) { Icon(Icons.Filled.ArrowBack, "Geri") }
             Text("Klip", fontWeight = FontWeight.Bold, fontSize = 20.sp)
         }
         val uri = vm.outputUri
@@ -315,12 +334,41 @@ private fun ProviderCard(vm: AppViewModel, pr: com.virtus.sozklip.data.Provider)
             }
             if (open || (on && !ready)) {
                 if (pr.keyFrom == null) {
-                    OutlinedTextField(key, { key = it; prefs.setKey(pr, it) }, label = { Text(if (pr.needsKey) "API anahtarı" else "API anahtarı (isteğe bağlı)") },
-                        singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
-                }
-                pr.extraLabel?.let { l -> OutlinedTextField(extra, { extra = it; prefs.setExtra(pr, it) }, label = { Text(l) }, singleLine = true, modifier = Modifier.fillMaxWidth()) }
+                    SecretField(if (pr.needsKey) "API anahtarı" else "API anahtarı (isteğe bağlı)", prefs.key(pr), secret = true) { key = it; prefs.setKey(pr, it) }
+                } else Text("Anahtarı ${com.virtus.sozklip.data.Providers.byId(pr.keyFrom).name} alanından kullanır.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                pr.extraLabel?.let { l -> SecretField(l, prefs.extra(pr), secret = false) { extra = it; prefs.setExtra(pr, it) } }
                 OutlinedTextField(model, { model = it; prefs.setModel(pr, it.ifBlank { pr.defModel }) }, label = { Text("Model") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 KeyHelp(pr.url, "Anahtar sayfasını aç", pr.steps)
+            }
+        }
+    }
+}
+
+/** Anahtar alanı: Yapıştır, Göster/Gizle ve Kaydet düğmeleri; kaydedilince "Kaydedildi" görünür. */
+@Composable
+private fun SecretField(label: String, saved: String, secret: Boolean, onSave: (String) -> Unit) {
+    var text by remember { mutableStateOf(saved) }
+    var stored by remember { mutableStateOf(saved) }
+    var show by remember { mutableStateOf(!secret) }
+    val clip = LocalClipboardManager.current
+    val dirty = text.trim() != stored
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        OutlinedTextField(text, { text = it }, label = { Text(label) }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
+            supportingText = {
+                Text(when { dirty -> "Kaydedilmedi"; stored.isNotBlank() -> "Kaydedildi ✓"; else -> "Boş" },
+                    color = if (dirty) Accent2 else MaterialTheme.colorScheme.onSurfaceVariant)
+            })
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            OutlinedButton({ clip.getText()?.text?.trim()?.let { text = it } }, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                Icon(Icons.Outlined.ContentPaste, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Yapıştır")
+            }
+            if (secret) OutlinedButton({ show = !show }, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                Icon(if (show) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(4.dp)); Text(if (show) "Gizle" else "Göster")
+            }
+            Button({ val v = text.trim(); onSave(v); stored = v; text = v }, enabled = dirty, contentPadding = PaddingValues(horizontal = 14.dp)) {
+                Icon(Icons.Filled.Save, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Kaydet")
             }
         }
     }

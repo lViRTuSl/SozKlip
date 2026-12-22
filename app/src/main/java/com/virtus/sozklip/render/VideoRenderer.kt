@@ -60,7 +60,14 @@ class VideoRenderer(
         this.typeface = this@VideoRenderer.typeface; textSize = this@VideoRenderer.textSize * 1.5f
         color = Color.WHITE; setShadowLayer(28f, 0f, 0f, Color.rgb(177, 76, 255))
     }
+    private val nextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.typeface = this@VideoRenderer.typeface; textSize = this@VideoRenderer.textSize * 0.72f
+        color = Color.argb(120, 255, 255, 255); setShadowLayer(8f, 0f, 2f, Color.argb(200, 0, 0, 0))
+    }
     private val layouts = HashMap<Int, StaticLayout>()
+    private val nextLayouts = HashMap<Int, StaticLayout>()
+    /** Oranı uymayan görsellerin bulanık arka planı: her karede yeniden üretilmesin diye saklanır. */
+    private val bgCache = object : LruCache<Bitmap, Bitmap>(6) {}
 
     fun render(out: File, progress: (Float) -> Unit, cancelled: () -> Boolean) {
         val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, W, H).apply {
@@ -116,7 +123,7 @@ class VideoRenderer(
             drainer.join(20_000)
             runCatching { enc.stop() }; enc.release(); surface.release()
             runCatching { muxer.stop() }; muxer.release()
-            cache.evictAll(); frameCache.evictAll()
+            cache.evictAll(); frameCache.evictAll(); bgCache.evictAll()
         }
         drainError?.let { throw it }
         if (cancelled()) throw InterruptedException("iptal")
@@ -176,7 +183,6 @@ class VideoRenderer(
         val tail = analysis.durationMs - t
         if (tail < 1200) c.drawColor(Color.argb(((1 - tail / 1200f) * 255).toInt().coerceIn(0, 255), 0, 0, 0))
 
-        val first = lines.firstOrNull()?.startMs ?: Long.MAX_VALUE
         if (karaoke) drawLyrics(c, t)
     }
 
@@ -212,12 +218,11 @@ class VideoRenderer(
 
     /** Görsel videonun oranında değilse (ör. kare görsel, 16:9 video) hiçbir yeri kesilmeden sığdırılır; boşluk aynı görselin bulanık hâliyle dolar. */
     private fun drawFitted(c: Canvas, bmp: Bitmap, e: Float, pulse: Float, alpha: Int) {
-        val small = Bitmap.createScaledBitmap(bmp, max(4, bmp.width / 28), max(4, bmp.height / 28), true)
+        val small = bgCache.get(bmp) ?: Bitmap.createScaledBitmap(bmp, max(4, bmp.width / 28), max(4, bmp.height / 28), true).also { bgCache.put(bmp, it) }
         val cover = max(W / small.width.toFloat(), H / small.height.toFloat()) * 1.05f
         bmpPaint.alpha = alpha
         c.drawBitmap(small, Matrix().apply { setScale(cover, cover); postTranslate((W - small.width * cover) / 2f, (H - small.height * cover) / 2f) }, bmpPaint)
         c.drawColor(Color.argb(alpha * 90 / 255, 0, 0, 0))
-        small.recycle()
         val s = min(W / bmp.width.toFloat(), H / bmp.height.toFloat()) * (0.95f + 0.04f * e) * (1f + 0.01f * pulse)
         val sw = bmp.width * s; val sh = bmp.height * s
         c.drawBitmap(bmp, Matrix().apply { setScale(s, s); postTranslate((W - sw) / 2f, (H - sh) / 2f) }, bmpPaint)
@@ -239,21 +244,31 @@ class VideoRenderer(
                 .setAlignment(Layout.Alignment.ALIGN_CENTER).setLineSpacing(0f, 1.05f).build()
         }
 
+    /** Karaoke: söylenen satır kelime kelime parlar; bir sonraki satır altta soluk görünür; satır başlamadan ~1 sn önce belirir. */
     private fun drawLyrics(c: Canvas, t: Long) {
-        val idx = lines.indexOfFirst { t >= it.startMs - 150 && t < it.endMs + 250 }
+        var idx = lines.indexOfLast { t >= it.startMs - 150 && t < it.endMs + 250 }
+        val upcoming = idx < 0
+        if (upcoming) idx = lines.indexOfFirst { t >= it.startMs - 1200 && t < it.startMs - 150 }
         if (idx < 0) return
         val l = lines[idx]
         c.drawRect(0f, H * 0.55f, W.toFloat(), H.toFloat(), bottomShade)
         val dim = layoutFor(idx, l.text, dimPaint)
         val lit = layoutFor(idx, l.text, litPaint)
-        val appear = ((t - (l.startMs - 150)) / 220f).coerceIn(0f, 1f)
+        val appear = if (upcoming) ((t - (l.startMs - 1200)) / 300f).coerceIn(0f, 1f) else 1f
         val vanish = ((l.endMs + 250 - t) / 220f).coerceIn(0f, 1f)
         val a = min(appear, vanish)
-        val baseY = (if (H > W) H * 0.74f else H * 0.80f) - dim.height / 2f + (1 - appear) * 30f
+        val next = lines.getOrNull(idx + 1)?.takeIf { !upcoming && it.startMs - l.endMs < 3000 && it.text.isNotBlank() }
+        val nextLay = next?.let { n -> nextLayouts.getOrPut(idx + 1) {
+            StaticLayout.Builder.obtain(n.text, 0, n.text.length, nextPaint, (W * 0.86f).toInt())
+                .setAlignment(Layout.Alignment.ALIGN_CENTER).setLineSpacing(0f, 1.0f).build() } }
+        val gap = textSize * 0.35f
+        val block = dim.height + (nextLay?.let { gap + it.height } ?: 0f)
+        val anchor = if (H > W) H * 0.74f else H * 0.80f
+        val baseY = (anchor - block / 2f).coerceAtMost(H * 0.96f - block) + (1 - appear) * 30f
         c.save(); c.translate((W - W * 0.86f) / 2f, baseY)
         dimPaint.alpha = (150 * a).toInt(); dim.draw(c)
         // karaoke: söylenen kısım parlak
-        val chars = litChars(l, t)
+        val chars = if (upcoming) 0 else litChars(l, t)
         litPaint.alpha = (255 * a).toInt()
         for (ln in 0 until lit.lineCount) {
             val ls = lit.getLineStart(ln); val le = lit.getLineEnd(ln)
@@ -263,6 +278,7 @@ class VideoRenderer(
             c.clipRect(lit.getLineLeft(ln) - 30f, lit.getLineTop(ln).toFloat() - 30f, x, lit.getLineBottom(ln).toFloat() + 30f)
             lit.draw(c); c.restore()
         }
+        nextLay?.let { c.translate(0f, dim.height + gap); nextPaint.alpha = (120 * a).toInt(); it.draw(c) }
         c.restore()
     }
 
@@ -283,19 +299,4 @@ class VideoRenderer(
         return chars
     }
 
-    private fun drawTitle(c: Canvas, t: Long, until: Long) {
-        if (title.isBlank() || until < 1500) return
-        val a = min(((t - 300) / 600f), (until - t) / 600f).coerceIn(0f, 1f)
-        if (a <= 0f) return
-        titlePaint.alpha = (255 * a).toInt()
-        val lay = layouts.getOrPut(-1) {
-            StaticLayout.Builder.obtain(title, 0, title.length, titlePaint, (W * 0.84f).toInt())
-                .setAlignment(Layout.Alignment.ALIGN_CENTER).build()
-        }
-        c.save()
-        val sc = 1f + 0.04f * (t / until.toFloat())
-        c.scale(sc, sc, W / 2f, H / 2f)
-        c.translate(W * 0.08f, H / 2f - lay.height / 2f)
-        lay.draw(c); c.restore()
-    }
 }

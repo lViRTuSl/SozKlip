@@ -10,7 +10,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
-class GeminiException(val code: Int, msg: String) : Exception("Gemini $code: $msg")
+class GeminiException(val code: Int, msg: String, val raw: String = msg) : Exception("Gemini $code: $msg")
 
 class GeminiCloud(private val key: String, private val http: OkHttpClient) {
 
@@ -29,7 +29,7 @@ class GeminiCloud(private val key: String, private val http: OkHttpClient) {
                 .build()
             http.newCall(req).execute().use { r ->
                 val s = r.body?.string().orEmpty()
-                if (!r.isSuccessful) throw GeminiException(r.code, s.take(400))
+                if (!r.isSuccessful) throw GeminiException(r.code, s.take(400), s.take(4000))
                 JSONObject(s)
             }
         }

@@ -20,12 +20,20 @@ class ImageGen(private val ai: CloudAi, private val prefs: Prefs, private val no
     fun reset() = off.clear()
 
     suspend fun generate(prompt: String, w: Int, h: Int, seed: Int, out: File): String = gate.withLock {
-        val list = prefs.active(Kind.IMAGE)
-        if (list.isEmpty()) throw ProviderDown("Ayarlar'da etkin görsel servisi yok")
+        var list = prefs.active(Kind.IMAGE).filter { it.id !in off }
+        // hepsi dakikalık sınırdaysa en yakın açılışı bekle (en fazla ~5 dk)
+        var waited = 0L
+        while (list.isEmpty() && waited < 300_000) {
+            val next = prefs.coolingDown(Kind.IMAGE).filter { it.id !in off }.minOfOrNull { prefs.exhaustedUntil(it) } ?: break
+            val ms = (next - System.currentTimeMillis()).coerceIn(1_000, 300_000)
+            notify("Görsel servisleri kısa süreli sınırda; ${ms / 1000} sn bekleniyor")
+            delay(ms + 500); waited += ms
+            list = prefs.active(Kind.IMAGE).filter { it.id !in off }
+        }
+        if (list.isEmpty()) throw ProviderDown("Ayarlar'da çalışan görsel servisi kalmadı")
         val errors = mutableListOf<String>()
         var failed: String? = null
         for (pr in list) {
-            if (pr.id in off) continue
             failed?.let { notify("$it; ${pr.name} kullanılıyor"); failed = null }
             for (attempt in 0 until 3) {
                 // Pollinations anahtarsız kullanımda istekler arası ~15 sn ister
@@ -38,12 +46,14 @@ class ImageGen(private val ai: CloudAi, private val prefs: Prefs, private val no
                     errors += "${pr.name}: geçersiz görsel"; break
                 } catch (e: HttpError) {
                     errors += "${pr.name}: ${e.message}"
-                    if (e.code in 400..499 && e.code != 408 && !(e.code == 429 && pr.id == "pollinations")) { off += pr.id; break } // anahtar/kota/istek sorunu
-                    delay(8000L shl attempt)
+                    if (Limits.classify(e.code, e.raw) == Limits.Hit.SHORT) break // kısa sınır: sıradakine geç, süre dolunca geri gelir
+                    if (e.code in 400..499 && e.code != 408) { off += pr.id; break } // anahtar/kota/istek sorunu
+                    if (attempt == 2) off += pr.id else delay(4000L shl attempt)
                 } catch (e: GeminiException) {
                     errors += "${pr.name}: ${e.message}"
-                    if (e.code in 400..499) { off += pr.id; break }
-                    delay(8000L shl attempt)
+                    if (Limits.classify(e.code, e.raw) == Limits.Hit.SHORT) break
+                    if (e.code in 400..499 || attempt == 2) { off += pr.id; break }
+                    delay(4000L shl attempt)
                 } catch (e: IOException) {
                     errors += "${pr.name}: bağlantı (${e.javaClass.simpleName})"
                     if (attempt == 2) off += pr.id else delay(3000)
@@ -53,7 +63,8 @@ class ImageGen(private val ai: CloudAi, private val prefs: Prefs, private val no
             }
             failed = "${pr.name} çalışmadı (${errors.lastOrNull()?.substringAfter(": ")?.take(70) ?: "hata"})"
         }
-        if (list.all { it.id in off }) throw ProviderDown("Görsel servisleri çalışmadı: ${errors.distinct().takeLast(4).joinToString("; ")}")
+        if (prefs.active(Kind.IMAGE).none { it.id !in off } && prefs.coolingDown(Kind.IMAGE).none { it.id !in off })
+            throw ProviderDown("Görsel servisleri çalışmadı: ${errors.distinct().takeLast(4).joinToString("; ")}")
         throw Exception(errors.lastOrNull() ?: "görsel üretilemedi")
     }
 
