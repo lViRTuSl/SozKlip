@@ -188,11 +188,13 @@ class VideoRenderer(
         val p = ((t - sc.startMs + xfadeMs / 2f) / span).coerceIn(0f, 1f)
         val e = p * p * (3 - 2 * p) // yumuşak hareket
         val cover = max(W / bmp.width.toFloat(), H / bmp.height.toFloat())
+        val ratio = (bmp.width.toFloat() / bmp.height) / (W.toFloat() / H)
+        if (ratio < 0.87f || ratio > 1.15f) { drawFitted(c, bmp, e, pulse, alpha); return } // oran uymuyor: kırpma yok
         val zoom = when (sc.motion) {
-            Motion.ZOOM_IN -> 1.04f + 0.14f * e
-            Motion.ZOOM_OUT -> 1.18f - 0.14f * e
-            else -> 1.16f
-        } * (1f + 0.022f * pulse)
+            Motion.ZOOM_IN -> 1.02f + 0.08f * e
+            Motion.ZOOM_OUT -> 1.10f - 0.08f * e
+            else -> 1.08f
+        } * (1f + 0.012f * pulse)
         val s = cover * zoom
         val sw = bmp.width * s; val sh = bmp.height * s
         val slackX = (sw - W) / 2f; val slackY = (sh - H) / 2f
@@ -206,6 +208,19 @@ class VideoRenderer(
         val m = Matrix().apply { setScale(s, s); postTranslate((W - sw) / 2f + dx, (H - sh) / 2f + dy) }
         bmpPaint.alpha = alpha
         c.drawBitmap(bmp, m, bmpPaint)
+    }
+
+    /** Görsel videonun oranında değilse (ör. kare görsel, 16:9 video) hiçbir yeri kesilmeden sığdırılır; boşluk aynı görselin bulanık hâliyle dolar. */
+    private fun drawFitted(c: Canvas, bmp: Bitmap, e: Float, pulse: Float, alpha: Int) {
+        val small = Bitmap.createScaledBitmap(bmp, max(4, bmp.width / 28), max(4, bmp.height / 28), true)
+        val cover = max(W / small.width.toFloat(), H / small.height.toFloat()) * 1.05f
+        bmpPaint.alpha = alpha
+        c.drawBitmap(small, Matrix().apply { setScale(cover, cover); postTranslate((W - small.width * cover) / 2f, (H - small.height * cover) / 2f) }, bmpPaint)
+        c.drawColor(Color.argb(alpha * 90 / 255, 0, 0, 0))
+        small.recycle()
+        val s = min(W / bmp.width.toFloat(), H / bmp.height.toFloat()) * (0.95f + 0.04f * e) * (1f + 0.01f * pulse)
+        val sw = bmp.width * s; val sh = bmp.height * s
+        c.drawBitmap(bmp, Matrix().apply { setScale(s, s); postTranslate((W - sw) / 2f, (H - sh) / 2f) }, bmpPaint)
     }
 
     private fun beatPulse(t: Long): Float {

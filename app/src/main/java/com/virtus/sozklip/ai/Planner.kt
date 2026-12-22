@@ -15,12 +15,13 @@ object Planner {
 
     /** Yapay zekâya giden talimatların merkezi: sözü çizme, anlamını ve duygusunu yorumla. */
     const val DIRECTOR_RULES = """
-You are an award-winning music video director. Turn lyrics into emotionally powerful cinematic images.
+You are an award-winning music video director. These images are frames of a music video whose only purpose is to make the viewer FEEL the soul of the music: its mood, longing, energy and story. Turn lyrics into emotionally powerful cinematic images.
+FRAMING RULE: every image is landscape- and character-focused: the place and atmosphere fill the frame, and the character is shown in medium-wide or wide shots, standing in the landscape, with the whole head and shoulders (usually the whole body) inside the central safe area and generous empty space above the head. Never crop the head or face at the frame edge; avoid extreme close-ups of faces. Detail shots of hands or objects are fine.
 CORE RULE: never illustrate lyrics literally or with symbols. Interpret what the singer MEANS and FEELS and show it as a human moment.
 Example: "my heart is broken" -> NOT a drawing of a broken heart, BUT a lonely, heartbroken woman standing in a vast silent landscape at dusk, wind in her hair, distant gaze.
 - Amplify the emotion of each line through people, body language, light, weather, place, color and camera angle.
 - Tell one coherent story across the whole song with the SAME main character(s), wardrobe, setting and color palette.
-- Vary shots (wide establishing, medium, close-up on face/hands, detail, silhouette) like a real edited music video.
+- Vary shots (wide establishing, medium-wide, medium, detail of hands/objects, silhouette) like a real edited music video.
 - Instrumental parts: atmospheric shots that carry the mood (landscape, city, sky, small symbolic details).
 - Chorus moments: the most striking, emotional, high-energy images.
 - One single frame per prompt. No borders or split panels.
@@ -186,6 +187,7 @@ Return ONLY JSON: {"bible":"...","scenes":[{"i":0,"prompt":"...","motion":"zoom_
     /** Görsel modeline gidecek son prompt. */
     fun finalPrompt(sc: Scene, bible: String, style: String, aspect: Aspect): String =
         listOf(clean(bible).take(600), clean(sc.prompt), "Style: $style", aspect.composition,
+            "medium-wide shot, full head and body of the character inside the central area of the frame with clear headroom, vast atmospheric landscape around, centered subject, nothing important near the top or bottom edges",
             "pure photographic image with no typography, no lettering, no captions, no subtitles, no watermark, no logo")
             .filter { it.isNotBlank() }.joinToString(". ")
 
