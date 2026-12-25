@@ -11,19 +11,15 @@ android {
         applicationId = "com.virtus.sozklip"
         minSdk = 26
         targetSdk = 35
-        versionCode = 31
-        versionName = "0.8.0"
-    }
-    signingConfigs {
-        create("fixed") {
-            storeFile = file("sozklip.jks"); storePassword = "sozklip123"
-            keyAlias = "sozklip"; keyPassword = "sozklip123"
-        }
+        versionCode = 32
+        versionName = "0.8.1"
     }
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("fixed")
+            // Depoda anahtar yok: burada geçici imza atılır, yayın APK'sını GitHub Actions'ta tools/imzala.sh
+            // gizli kasadaki iki anahtarla (eski + yeni) yeniden imzalar.
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
     compileOptions {
