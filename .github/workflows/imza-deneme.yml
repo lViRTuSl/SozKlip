@@ -1,0 +1,17 @@
+name: İmza denetimi
+# Yalnız deneme dalında: gizli kasadaki anahtarlar doğru mu diye bakar. Hiçbir şey yayınlamaz.
+on:
+  push:
+    branches: ['claude/imza-gecisi']
+permissions:
+  contents: read
+jobs:
+  denetle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Yayındaki son APK'yı iki anahtarla imzala, denetle
+        env: { GH_TOKEN: '${{ github.token }}', IMZA_PAKETI: '${{ secrets.IMZA_PAKETI }}' }
+        run: |
+          gh release download -p '*.apk' -O /tmp/son.apk
+          tools/imzala.sh /tmp/son.apk /tmp/yeni.apk app/imza/parmakizi.txt && echo "::notice::Gizli kasa doğru, iki anahtarlı imza tamam"
